@@ -2861,6 +2861,137 @@ function renderJobItemRows(job, editable){
   }).join('');
 }
 
+// ---- Bulk "add products to job" picker ----
+// Only one job's picker is open at a time. Selection is productId -> qty,
+// and survives re-renders (e.g. a save elsewhere) until it's added or
+// cancelled. Search/type filtering happens in the DOM (no re-render) so
+// typing in the search box never loses focus.
+let bulkAddJobId = null;
+let bulkAddSelection = new Map();
+let bulkAddSearch = '';
+let bulkAddType = '';
+
+function renderJobBulkAddPanel(job){
+  const products = catalog.filter(p => !p.archived);
+  const typeChips = [{id:'', name:'All'}, ...types.filter(t => products.some(p=>p.type===t.id))].map(t =>
+    `<button class="ps-btn ${bulkAddType===t.id?'primary':'ghost'} small" data-action="bulk-type" data-type="${t.id}">${escapeHtml(t.name)}</button>`
+  ).join('');
+  const rows = products.map(p => {
+    const sel = bulkAddSelection.has(p.id);
+    const inJob = job.items.find(it=>it.id===p.id);
+    return `
+      <div class="ps-bulk-row" data-pid="${p.id}" data-type="${escapeHtml(p.type||'')}" data-name="${escapeHtml(p.name.toLowerCase())}"
+        style="display:flex;align-items:center;gap:8px;padding:5px 4px;border-bottom:1px solid var(--line);cursor:pointer;">
+        <input type="checkbox" data-action="bulk-check" ${sel?'checked':''} />
+        <span style="flex:1;min-width:0;">${renderTag(p.type)} &nbsp;${escapeHtml(p.name)}${inJob?` <span class="ps-hint">— already ×${inJob.qty}, adds to it</span>`:''}</span>
+        <input class="ps-input ps-narrow" type="number" min="1" data-action="bulk-qty" value="${sel?bulkAddSelection.get(p.id):1}" style="width:64px;${sel?'':'opacity:0.35;'}" ${sel?'':'disabled'} />
+      </div>`;
+  }).join('');
+  return `
+    <div class="ps-bulk-panel" style="margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:4px;background:var(--panel);">
+      <div class="ps-row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <input class="ps-input" data-action="bulk-search" placeholder="Search products…" value="${escapeHtml(bulkAddSearch)}" style="flex:1;min-width:180px;" />
+        <button class="ps-btn ghost small" data-action="bulk-select-shown">Select all shown</button>
+        <button class="ps-btn ghost small" data-action="bulk-clear">Clear</button>
+      </div>
+      <div class="ps-row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px;">${typeChips}</div>
+      <div style="max-height:340px;overflow-y:auto;border-top:1px solid var(--line);">${rows || '<div class="ps-empty">No active products.</div>'}</div>
+      <div class="ps-row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap;">
+        <button class="ps-btn primary small" data-action="bulk-add-confirm">Add selected</button>
+        <button class="ps-btn ghost small" data-action="bulk-add-cancel">Cancel</button>
+        <span class="ps-hint" data-role="bulk-summary"></span>
+      </div>
+    </div>`;
+}
+
+// Wires the open picker inside `card` for `job`.
+function wireJobBulkAddPanel(card, job){
+  const panel = card.querySelector('.ps-bulk-panel');
+  if(!panel) return;
+  const rows = Array.from(panel.querySelectorAll('.ps-bulk-row'));
+  const summaryEl = panel.querySelector('[data-role="bulk-summary"]');
+  const confirmBtn = panel.querySelector('[data-action="bulk-add-confirm"]');
+
+  function applyFilter(){
+    const q = bulkAddSearch.trim().toLowerCase();
+    rows.forEach(r => {
+      const show = (!q || r.getAttribute('data-name').includes(q)) && (!bulkAddType || r.getAttribute('data-type')===bulkAddType);
+      r.style.display = show ? 'flex' : 'none';
+    });
+  }
+  function updateSummary(){
+    const n = bulkAddSelection.size;
+    const units = Array.from(bulkAddSelection.values()).reduce((s,q)=>s+q, 0);
+    summaryEl.textContent = n===0 ? 'Nothing selected' : `${n} product${n!==1?'s':''} · ${units} unit${units!==1?'s':''}`;
+    confirmBtn.disabled = n===0;
+    confirmBtn.textContent = n===0 ? 'Add selected' : `Add ${n} to job`;
+  }
+  function setRowChecked(r, checked){
+    const pid = r.getAttribute('data-pid');
+    const cb = r.querySelector('[data-action="bulk-check"]');
+    const qty = r.querySelector('[data-action="bulk-qty"]');
+    cb.checked = checked;
+    qty.disabled = !checked;
+    qty.style.opacity = checked ? '' : '0.35';
+    if(checked) bulkAddSelection.set(pid, Math.max(1, parseInt(qty.value)||1));
+    else bulkAddSelection.delete(pid);
+  }
+
+  rows.forEach(r => {
+    const cb = r.querySelector('[data-action="bulk-check"]');
+    const qty = r.querySelector('[data-action="bulk-qty"]');
+    cb.addEventListener('change', () => { setRowChecked(r, cb.checked); updateSummary(); });
+    // Clicking anywhere on the row (except the checkbox itself or the qty
+    // box) toggles it, so the whole line is a big easy target.
+    r.addEventListener('click', (ev) => {
+      if(ev.target === cb || ev.target === qty) return;
+      setRowChecked(r, !cb.checked); updateSummary();
+    });
+    qty.addEventListener('input', () => {
+      if(cb.checked){ bulkAddSelection.set(r.getAttribute('data-pid'), Math.max(1, parseInt(qty.value)||1)); updateSummary(); }
+    });
+  });
+  const search = panel.querySelector('[data-action="bulk-search"]');
+  search.addEventListener('input', () => { bulkAddSearch = search.value; applyFilter(); });
+  panel.querySelectorAll('[data-action="bulk-type"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      bulkAddType = btn.getAttribute('data-type');
+      panel.querySelectorAll('[data-action="bulk-type"]').forEach(b => {
+        b.classList.toggle('primary', b===btn); b.classList.toggle('ghost', b!==btn);
+      });
+      applyFilter();
+    });
+  });
+  panel.querySelector('[data-action="bulk-select-shown"]').addEventListener('click', () => {
+    rows.filter(r => r.style.display !== 'none').forEach(r => setRowChecked(r, true));
+    updateSummary();
+  });
+  panel.querySelector('[data-action="bulk-clear"]').addEventListener('click', () => {
+    rows.forEach(r => setRowChecked(r, false));
+    updateSummary();
+  });
+  confirmBtn.addEventListener('click', () => {
+    if(bulkAddSelection.size===0) return;
+    // Keep the order products appear in the catalog.
+    catalog.forEach(p => {
+      if(!bulkAddSelection.has(p.id)) return;
+      const qty = bulkAddSelection.get(p.id);
+      const existing = job.items.find(it=>it.id===p.id);
+      if(existing) existing.qty += qty;
+      else job.items.push({id: p.id, qty});
+    });
+    bulkAddJobId = null; bulkAddSelection = new Map(); bulkAddSearch = ''; bulkAddType = '';
+    saveJobs(); renderJobs();
+  });
+  panel.querySelector('[data-action="bulk-add-cancel"]').addEventListener('click', () => {
+    bulkAddJobId = null; bulkAddSelection = new Map(); bulkAddSearch = ''; bulkAddType = '';
+    renderJobs();
+  });
+
+  applyFilter();
+  updateSummary();
+}
+
 function renderJobs(){
   const root = document.getElementById('ps-tab-jobs');
   const queued = jobs.filter(j=>j.status==='queued');
@@ -2897,7 +3028,9 @@ function renderJobs(){
             ${addOptions}
           </select>
           <button class="ps-btn small" data-action="job-add-item" ${availableProducts.length===0?'disabled':''}>+ Add product</button>
+          ${bulkAddJobId===job.id ? '' : `<button class="ps-btn small" data-action="job-bulk-open">+ Add multiple…</button>`}
         </div>
+        ${bulkAddJobId===job.id ? renderJobBulkAddPanel(job) : ''}
       </div>
     `;
   }).join('');
@@ -2959,7 +3092,9 @@ function renderJobs(){
             ${addOptionsActive}
           </select>
           <button class="ps-btn small" data-action="job-add-item-active" ${availableProductsActive.length===0?'disabled':''}>+ Add product</button>
+          ${bulkAddJobId===job.id ? '' : `<button class="ps-btn small" data-action="job-bulk-open">+ Add multiple…</button>`}
         </div>
+        ${bulkAddJobId===job.id ? renderJobBulkAddPanel(job) : ''}
         `}
       </div>
     `;
@@ -3249,6 +3384,17 @@ function renderJobs(){
         saveJobs(); renderJobs();
       });
     }
+    const bulkOpenBtn = card.querySelector('[data-action="job-bulk-open"]');
+    if(bulkOpenBtn){
+      bulkOpenBtn.addEventListener('click', () => {
+        if(bulkAddJobId !== job.id){ bulkAddSelection = new Map(); bulkAddSearch = ''; bulkAddType = ''; }
+        bulkAddJobId = job.id;
+        renderJobs();
+        const search = document.querySelector(`.ps-printer-card[data-jobid="${job.id}"] [data-action="bulk-search"]`);
+        if(search) search.focus();
+      });
+    }
+    if(bulkAddJobId === job.id) wireJobBulkAddPanel(card, job);
     const addSelect = card.querySelector('[data-action="job-add-select"]');
     const addBtn = card.querySelector('[data-action="job-add-item"]');
     if(addBtn){
