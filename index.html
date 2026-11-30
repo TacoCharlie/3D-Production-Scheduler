@@ -1062,6 +1062,25 @@ function reconcileStockLedger(){
   if(changed) saveStockReconcile();
 }
 
+// Manual reset for the "printed but not yet in Shopify" (+N*) credit:
+// treats every unit printed so far as already counted in Shopify's stock,
+// and re-baselines each product's watermark at today's stock so the next
+// real rise is measured from here. Needed because the automatic clearing
+// above only sees NET stock changes between syncs -- units added at
+// fulfillment while the same number sold in between never register as a
+// rise, so their credit never clears.
+let clearPendingArmed = false;
+function markAllProducedAsInShopify(){
+  Object.keys(shopifySync).forEach(productId => {
+    const stockNow = Number(shopifySync[productId].current_stock);
+    stockReconcile[productId] = {
+      reconciledUnits: productTotalProducedEver(productId),
+      lastKnownStock: Number.isFinite(stockNow) ? stockNow : (stockReconcile[productId] ? stockReconcile[productId].lastKnownStock : 0),
+    };
+  });
+  saveStockReconcile();
+}
+
 async function saveStockReconcile(){ try { await window.storage.set('stockReconcile', JSON.stringify(stockReconcile)); } catch(e){ console.error(e); } }
 
 // Job credit (applyJobCredit) fires from several close-together actions —
@@ -3152,7 +3171,10 @@ function renderJobs(){
         <tbody>${needsPrintRows}</tbody>
       </table>
       </div>
-      ${needsPrint.some(r=>r.producedPending>0) ? `<div class="ps-hint" style="margin-top:8px;">* printed but not yet added to Shopify inventory -- Qty already accounts for these. They'll clear on their own once you ship them to fulfillment and Shopify's stock count actually goes up (syncing alone won't clear them, since that's not when they get added).</div>` : ''}
+      ${needsPrint.some(r=>r.producedPending>0) ? `<div class="ps-hint" style="margin-top:8px;">* printed but not yet added to Shopify inventory — Qty already accounts for these. They clear on their own when the app sees that product's Shopify stock go up, but if sales happen around the same time the rise can be hidden and they get stuck. Once everything you've printed is in Shopify, clear them here:
+        <button class="ps-btn ghost small" id="ps-needsprint-clear-pending" style="margin-left:6px;">${clearPendingArmed ? `Confirm — clear ${needsPrint.reduce((s,r)=>s+r.producedPending,0)} units` : 'Everything printed is in Shopify'}</button>
+        ${clearPendingArmed ? `<button class="ps-btn ghost small" id="ps-needsprint-clear-pending-cancel">Cancel</button>` : ''}
+      </div>` : ''}
       <div class="ps-row" style="margin-top:14px;">
         <button class="ps-btn primary" id="ps-needsprint-create-job">+ Create job from all ${needsPrint.length} product${needsPrint.length!==1?'s':''} (${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units)</button>
         ${(() => { const u = needsPrint.filter(r=>r.urgent); return (u.length>0 && u.length<needsPrint.length) ? `<button class="ps-btn ghost" id="ps-needsprint-create-urgent" style="margin-left:8px;">Urgent only (${u.length})</button>` : ''; })()}
@@ -3539,6 +3561,17 @@ function renderJobs(){
     });
     saveJobs(); renderJobs();
   }
+  const clearPendingBtn = document.getElementById('ps-needsprint-clear-pending');
+  if(clearPendingBtn){
+    clearPendingBtn.addEventListener('click', () => {
+      if(!clearPendingArmed){ clearPendingArmed = true; renderJobs(); return; }
+      clearPendingArmed = false;
+      markAllProducedAsInShopify();
+      regenerateIfActive();
+    });
+  }
+  const clearPendingCancel = document.getElementById('ps-needsprint-clear-pending-cancel');
+  if(clearPendingCancel) clearPendingCancel.addEventListener('click', () => { clearPendingArmed = false; renderJobs(); });
   const needsPrintCreateBtn = document.getElementById('ps-needsprint-create-job');
   if(needsPrintCreateBtn) needsPrintCreateBtn.addEventListener('click', () => createNeedsPrintJob(needsPrint, 'Needs printing'));
   const needsPrintUrgentBtn = document.getElementById('ps-needsprint-create-urgent');
