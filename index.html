@@ -3171,9 +3171,10 @@ function renderJobs(){
         <tbody>${needsPrintRows}</tbody>
       </table>
       </div>
-      ${needsPrint.some(r=>r.producedPending>0) ? `<div class="ps-hint" style="margin-top:8px;">* printed but not yet added to Shopify inventory — Qty already accounts for these. They clear on their own when the app sees that product's Shopify stock go up, but if sales happen around the same time the rise can be hidden and they get stuck. Once everything you've printed is in Shopify, clear them here:
-        <button class="ps-btn ghost small" id="ps-needsprint-clear-pending" style="margin-left:6px;">${clearPendingArmed ? `Confirm — clear ${needsPrint.reduce((s,r)=>s+r.producedPending,0)} units` : 'Everything printed is in Shopify'}</button>
-        ${clearPendingArmed ? `<button class="ps-btn ghost small" id="ps-needsprint-clear-pending-cancel">Cancel</button>` : ''}
+      ${needsPrint.some(r=>r.producedPending>0) ? `<div class="ps-hint" style="margin-top:8px;">* printed but not yet added to Shopify inventory — Qty already accounts for these. They clear on their own when the app sees that product's Shopify stock go up, but if sales happen around the same time the rise can be hidden and they get stuck. Once everything you've printed is in Shopify, use the button below to clear them.</div>
+      <div class="ps-row" style="margin-top:10px;gap:8px;align-items:center;">
+        <button class="ps-btn${clearPendingArmed ? ' primary' : ''}" id="ps-needsprint-clear-pending">${clearPendingArmed ? `Confirm — clear ${needsPrint.reduce((s,r)=>s+r.producedPending,0)} printed units` : `Everything printed is in Shopify — clear the * numbers`}</button>
+        ${clearPendingArmed ? `<button class="ps-btn ghost" id="ps-needsprint-clear-pending-cancel">Cancel</button>` : ''}
       </div>` : ''}
       <div class="ps-row" style="margin-top:14px;">
         <button class="ps-btn primary" id="ps-needsprint-create-job">+ Create job from all ${needsPrint.length} product${needsPrint.length!==1?'s':''} (${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units)</button>
