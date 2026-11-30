@@ -8669,7 +8669,14 @@ function ensureInventoryTargetJob(){
 // you type/pick, so rows don't jump around) and committed together with
 // "Save". Bulk tools: apply one date to all checked rows, or fill every
 // row with that product's first Shopify sale as a suggestion.
-let missingStartOpen = true;
+// Open/closed is remembered in this browser, so collapsing it once keeps it
+// out of the way on every reload until you open it again.
+let missingStartOpen = (() => { try { return localStorage.getItem('ps-msd-open') !== '0'; } catch(e){ return true; } })();
+function setMissingStartOpen(open){
+  missingStartOpen = open;
+  try { localStorage.setItem('ps-msd-open', open ? '1' : '0'); } catch(e){}
+  renderInventory();
+}
 let missingStartMappedOnly = false;
 let missingStartPending = new Map(); // productId -> 'YYYY-MM-DD'
 let missingStartChecked = new Set();
@@ -8750,9 +8757,11 @@ function renderMissingStartDatePanel(){
   }).join('');
   return `
     <div class="ps-panel">
-      <div class="ps-panel-title" data-action="msd-toggle" style="cursor:pointer;">
+      <div class="ps-panel-title" data-action="msd-toggle" style="cursor:pointer;${missingStartOpen?'':'margin-bottom:0;'}">
         <span class="dot"></span>Missing Velocity Start Dates
-        <span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">${missingStartOpen?'▾':'▸'} (${allMissing.length})</span>
+        <span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">(${allMissing.length})</span>
+        <span style="flex:1;"></span>
+        <button class="ps-btn ghost small" style="text-transform:none;letter-spacing:0;">${missingStartOpen?'Hide ▴':'Show ▾'}</button>
       </div>
       ${missingStartOpen ? `
       <div class="ps-hint" style="margin-bottom:10px;">Active products with no velocity start date — the Shopify sync falls back to a flat 90-day window for these, which under-counts velocity for anything that's been on sale less than 90 days. Pick dates below (or use the bulk tools), then hit Save. "First sale" is the earliest Shopify order for any of that product's SKUs, as a suggestion.</div>
@@ -8787,7 +8796,7 @@ function renderMissingStartDatePanel(){
 
 function wireMissingStartDatePanel(root){
   const toggle = root.querySelector('[data-action="msd-toggle"]');
-  if(toggle) toggle.addEventListener('click', () => { missingStartOpen = !missingStartOpen; renderInventory(); });
+  if(toggle) toggle.addEventListener('click', () => setMissingStartOpen(!missingStartOpen));
   const saveBtn = document.getElementById('ps-msd-save');
   if(!saveBtn) return;
   const refreshFirst = document.getElementById('ps-msd-refresh-first');
