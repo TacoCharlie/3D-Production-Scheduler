@@ -8663,6 +8663,166 @@ function ensureInventoryTargetJob(){
   return job;
 }
 
+// ---- Missing Velocity Start Dates report (top of the Inventory tab) ----
+// Lists every active product with no p.startDate and lets you fill them in
+// fast. Edits are staged in missingStartPending (nothing re-renders while
+// you type/pick, so rows don't jump around) and committed together with
+// "Save". Bulk tools: apply one date to all checked rows, or fill every
+// row with that product's first logged print date as a suggestion.
+let missingStartOpen = true;
+let missingStartMappedOnly = false;
+let missingStartPending = new Map(); // productId -> 'YYYY-MM-DD'
+let missingStartChecked = new Set();
+
+function productFirstPrintDate(productId){
+  let earliest = null;
+  productionLog.forEach(e => {
+    if(e.productId !== productId || e.isTest || !e.actualStart) return;
+    const d = new Date(e.actualStart);
+    if(!earliest || d < earliest) earliest = d;
+  });
+  return earliest;
+}
+
+function missingStartDateProducts(){
+  return catalog.filter(p => !p.archived && !p.startDate && (!missingStartMappedOnly || (p.shopifySkus||[]).length>0));
+}
+
+function renderMissingStartDatePanel(){
+  const allMissing = catalog.filter(p => !p.archived && !p.startDate);
+  const list = missingStartDateProducts();
+  if(allMissing.length === 0){
+    return `
+      <div class="ps-panel">
+        <div class="ps-panel-title"><span class="dot"></span>Missing Velocity Start Dates</div>
+        <div class="ps-hint" style="color:var(--ok);">✓ Every active product has a velocity start date.</div>
+      </div>`;
+  }
+  const rows = list.map(p => {
+    const first = productFirstPrintDate(p.id);
+    const firstVal = first ? toLocalInputValue(first).slice(0,10) : '';
+    const skuCount = (p.shopifySkus||[]).length;
+    const pending = missingStartPending.get(p.id) || '';
+    return `
+      <tr data-id="${p.id}">
+        <td style="width:28px;"><input type="checkbox" data-action="msd-check" ${missingStartChecked.has(p.id)?'checked':''} /></td>
+        <td>${renderTag(p.type)} &nbsp;${escapeHtml(p.name)}</td>
+        <td class="mono ps-hint">${skuCount>0 ? skuCount+' SKU'+(skuCount!==1?'s':'') : '—'}</td>
+        <td class="ps-hint" style="white-space:nowrap;">${first
+          ? `${first.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})} <button class="ps-btn ghost small" data-action="msd-use-first" data-date="${firstVal}" title="Use the first logged print date as the start date">Use</button>`
+          : '—'}</td>
+        <td><input class="ps-input" type="date" data-action="msd-date" value="${escapeHtml(pending)}" style="width:140px;padding:3px 6px;${pending?'border-color:var(--heat);':''}" /></td>
+      </tr>`;
+  }).join('');
+  return `
+    <div class="ps-panel">
+      <div class="ps-panel-title" data-action="msd-toggle" style="cursor:pointer;">
+        <span class="dot"></span>Missing Velocity Start Dates
+        <span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">${missingStartOpen?'▾':'▸'} (${allMissing.length})</span>
+      </div>
+      ${missingStartOpen ? `
+      <div class="ps-hint" style="margin-bottom:10px;">Active products with no velocity start date — the Shopify sync falls back to a flat 90-day window for these, which under-counts velocity for anything that's been on sale less than 90 days. Pick dates below (or use the bulk tools), then hit Save. "First printed" is your earliest logged print of that product, as a starting suggestion.</div>
+      <div class="ps-row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <label class="ps-hint" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="ps-msd-mapped-only" ${missingStartMappedOnly?'checked':''} /> Shopify-mapped only
+        </label>
+        <span style="flex:1;"></span>
+        <input class="ps-input" type="date" id="ps-msd-bulk-date" style="width:140px;padding:3px 6px;" />
+        <button class="ps-btn small" id="ps-msd-apply-checked">Apply to checked</button>
+        <button class="ps-btn ghost small" id="ps-msd-fill-first" title="Fill every empty row below with that product's first logged print date">Fill all with first-print date</button>
+      </div>
+      ${list.length===0 ? '<div class="ps-empty">Nothing missing with this filter.</div>' : `
+      <div style="overflow-x:auto;max-height:460px;overflow-y:auto;">
+        <table class="ps-table">
+          <thead><tr><th><input type="checkbox" id="ps-msd-check-all" title="Check / uncheck all" /></th><th>Product</th><th style="width:70px">SKUs</th><th style="width:150px">First printed</th><th style="width:150px">Start date</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`}
+      <div class="ps-row" style="gap:8px;margin-top:12px;align-items:center;">
+        <button class="ps-btn primary small" id="ps-msd-save"></button>
+        <button class="ps-btn ghost small" id="ps-msd-discard">Discard changes</button>
+      </div>
+      ` : ''}
+    </div>`;
+}
+
+function wireMissingStartDatePanel(root){
+  const toggle = root.querySelector('[data-action="msd-toggle"]');
+  if(toggle) toggle.addEventListener('click', () => { missingStartOpen = !missingStartOpen; renderInventory(); });
+  const saveBtn = document.getElementById('ps-msd-save');
+  if(!saveBtn) return;
+
+  function updateSave(){
+    const n = Array.from(missingStartPending.values()).filter(Boolean).length;
+    saveBtn.textContent = n===0 ? 'Save' : `Save ${n} date${n!==1?'s':''}`;
+    saveBtn.disabled = n===0;
+  }
+  function setPending(tr, value){
+    const id = tr.getAttribute('data-id');
+    const input = tr.querySelector('[data-action="msd-date"]');
+    if(value) missingStartPending.set(id, value); else missingStartPending.delete(id);
+    input.value = value || '';
+    input.style.borderColor = value ? 'var(--heat)' : '';
+  }
+  const trs = Array.from(root.querySelectorAll('.ps-panel tr[data-id]')).filter(tr => tr.querySelector('[data-action="msd-date"]'));
+
+  trs.forEach(tr => {
+    const id = tr.getAttribute('data-id');
+    tr.querySelector('[data-action="msd-date"]').addEventListener('change', (ev) => { setPending(tr, ev.target.value); updateSave(); });
+    tr.querySelector('[data-action="msd-check"]').addEventListener('change', (ev) => {
+      if(ev.target.checked) missingStartChecked.add(id); else missingStartChecked.delete(id);
+    });
+    const useBtn = tr.querySelector('[data-action="msd-use-first"]');
+    if(useBtn) useBtn.addEventListener('click', () => { setPending(tr, useBtn.getAttribute('data-date')); updateSave(); });
+  });
+  const checkAll = document.getElementById('ps-msd-check-all');
+  if(checkAll){
+    checkAll.checked = trs.length>0 && trs.every(tr => missingStartChecked.has(tr.getAttribute('data-id')));
+    checkAll.addEventListener('change', () => {
+      trs.forEach(tr => {
+        const id = tr.getAttribute('data-id');
+        tr.querySelector('[data-action="msd-check"]').checked = checkAll.checked;
+        if(checkAll.checked) missingStartChecked.add(id); else missingStartChecked.delete(id);
+      });
+    });
+  }
+  document.getElementById('ps-msd-mapped-only').addEventListener('change', (ev) => {
+    missingStartMappedOnly = ev.target.checked; renderInventory();
+  });
+  document.getElementById('ps-msd-apply-checked').addEventListener('click', () => {
+    const date = document.getElementById('ps-msd-bulk-date').value;
+    if(!date){ alert('Pick a date to apply first.'); return; }
+    const targets = trs.filter(tr => missingStartChecked.has(tr.getAttribute('data-id')));
+    if(targets.length===0){ alert('Check at least one product first.'); return; }
+    targets.forEach(tr => setPending(tr, date));
+    updateSave();
+  });
+  document.getElementById('ps-msd-fill-first').addEventListener('click', () => {
+    trs.forEach(tr => {
+      const useBtn = tr.querySelector('[data-action="msd-use-first"]');
+      const input = tr.querySelector('[data-action="msd-date"]');
+      if(useBtn && !input.value) setPending(tr, useBtn.getAttribute('data-date'));
+    });
+    updateSave();
+  });
+  saveBtn.addEventListener('click', () => {
+    let changed = 0;
+    missingStartPending.forEach((date, id) => {
+      const p = catalog.find(x=>x.id===id);
+      if(p && date){ p.startDate = date; changed++; }
+    });
+    missingStartPending = new Map();
+    missingStartChecked = new Set();
+    if(changed>0) saveCatalog();
+    renderInventory();
+  });
+  document.getElementById('ps-msd-discard').addEventListener('click', () => {
+    missingStartPending = new Map();
+    renderInventory();
+  });
+  updateSave();
+}
+
 function renderInventory(){
   const root = document.getElementById('ps-tab-inventory');
   if(!sb){
@@ -8748,7 +8908,7 @@ function renderInventory(){
     `;
   }).join('');
 
-  root.innerHTML = `
+  root.innerHTML = renderMissingStartDatePanel() + `
     <div class="ps-panel">
       <div class="ps-panel-title"><span class="dot"></span>Inventory Report</div>
       <div class="ps-hint" style="margin-bottom:10px;">Every catalog product's Shopify SKU mapping, price, live stock/velocity/runway, and profit value in one sortable, filterable list. Click a column header to sort by it. Profit/hr and Priority need Shopify's own per-item cost synced (Phase 6) plus a Sales Price set — products missing either show "—"; hover it to see why.</div>
@@ -8879,6 +9039,7 @@ function renderInventory(){
       renderInventory();
     });
   });
+  wireMissingStartDatePanel(root);
   const targetJobSelect = document.getElementById('ps-inventory-target-job');
   if(targetJobSelect){
     targetJobSelect.addEventListener('change', () => {
