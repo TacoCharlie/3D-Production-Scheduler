@@ -2389,16 +2389,20 @@ function needsToBePrintedList(){
     if(!prev || job.end > prev) finishByProduct[job.productId] = job.end;
   })));
 
+  // 2026-11-30: every product short of the target runway is returned (that's
+  // what the panel's "Create job" restocks), not only the urgent ones.
+  // `urgent` marks the ones whose runway is already at or below the time it
+  // would take to print + ship the restock -- those sort to the top and get
+  // flagged, and can still be turned into a job on their own.
   const now = new Date();
   const results = [];
   candidates.forEach(c => {
     const finish = finishByProduct[c.p.id];
-    if(!finish) return; // couldn't be scheduled (e.g. no printer can ever fit it) -- shouldn't normally happen
-    const thresholdDays = (finish - now) / 86400000 + NEEDS_PRINT_SHIP_DAYS;
-    if(c.runway > thresholdDays) return;
-    results.push({ p:c.p, runway:c.runway, thresholdDays, stock:c.stock, velocity:c.velocity, targetQty:c.targetQty, committedQty:c.committedQty, producedPending:c.producedPending });
+    const thresholdDays = finish ? (finish - now) / 86400000 + NEEDS_PRINT_SHIP_DAYS : null;
+    const urgent = thresholdDays !== null && c.runway <= thresholdDays;
+    results.push({ p:c.p, runway:c.runway, thresholdDays, urgent, stock:c.stock, velocity:c.velocity, targetQty:c.targetQty, committedQty:c.committedQty, producedPending:c.producedPending });
   });
-  return results.sort((a,b) => a.runway - b.runway);
+  return results.sort((a,b) => (a.urgent===b.urgent ? 0 : a.urgent ? -1 : 1) || (a.runway - b.runway));
 }
 
 // Phase 6: Profit/hr and Priority Score -- a standing, general-value metric
@@ -3122,11 +3126,11 @@ function renderJobs(){
     const runwayStr = row.runway === Infinity ? '∞' : row.runway.toFixed(1)+'d';
     return `
       <tr data-id="${row.p.id}">
-        <td>${escapeHtml(row.p.name)}</td>
-        <td class="mono">${runwayStr}</td>
+        <td>${escapeHtml(row.p.name)}${row.urgent ? ` <span class="ps-tag" style="background:color-mix(in srgb, var(--danger) 20%, transparent);color:var(--danger);border:none;" title="Runway is at or below the time to print and ship this restock">urgent</span>` : ''}</td>
+        <td class="mono" style="${row.urgent?'color:var(--danger);':''}">${runwayStr}</td>
         <td class="mono" title="${row.producedPending>0 ? `Plus ${row.producedPending} printed but not yet shipped to Shopify inventory -- not counted here yet, but already netted out of Qty` : 'From the last Shopify sync'}">${row.stock}${row.producedPending>0 ? `<span class="ps-hint"> +${row.producedPending}*</span>` : ''}</td>
         <td class="mono">${row.velocity.toFixed(2)}/day</td>
-        <td class="mono" title="Projected finish time on the real multi-printer schedule (queued/active jobs + everything else needing restocking), plus a 7-day ship buffer">${row.thresholdDays.toFixed(1)}d</td>
+        <td class="mono" title="Projected finish time on the real multi-printer schedule (queued/active jobs + everything else needing restocking), plus a 7-day ship buffer">${row.thresholdDays===null ? '—' : row.thresholdDays.toFixed(1)+'d'}</td>
         <td class="mono ps-hint" title="Units of this product already sitting on a job that hasn't finished yet">${row.committedQty>0 ? row.committedQty : '—'}</td>
         <td class="mono" title="Additional units needed beyond Stock + Already Queued${row.producedPending>0 ? ` + ${row.producedPending} printed but not yet shipped to Shopify (see Stock)` : ''} to reach ${settings.needsPrintTargetRunwayDays}d of runway at current velocity">${row.targetQty}</td>
       </tr>
@@ -3139,9 +3143,9 @@ function renderJobs(){
       ${!sb ? `
       <div class="ps-empty">This panel needs Supabase configured (same as the Catalog and Inventory tabs' Shopify sync) — it's not available in offline/local-only mode.</div>
       ` : needsPrint.length===0 ? `
-      <div class="ps-hint" style="margin-bottom:0;">Products show up here when their Shopify runway drops to or below the time it'd take to print a full restock run (enough to reach ${settings.needsPrintTargetRunwayDays} days of stock) plus a 7-day ship buffer. Nothing's urgent right now.</div>
+      <div class="ps-hint" style="margin-bottom:0;">Every synced product has at least ${settings.needsPrintTargetRunwayDays} days of stock (counting what's already on queued/active jobs). Nothing to restock right now.</div>
       ` : `
-      <div class="ps-hint" style="margin-bottom:12px;">Runway is at or below the time to print+ship enough to reach ${settings.needsPrintTargetRunwayDays} days of stock. Qty already accounts for Queued (units sitting on a job that hasn't finished yet) — it's the remaining shortfall, so Queued + Qty is the full amount still needed, not Qty on its own added to Queued twice. Sorted most urgent first.</div>
+      <div class="ps-hint" style="margin-bottom:12px;">Every synced product with less than ${settings.needsPrintTargetRunwayDays} days of stock. Qty is how many more to print to get back to ${settings.needsPrintTargetRunwayDays} days — it already accounts for Queued (units sitting on a job that hasn't finished yet), so don't add the two together. <b style="color:var(--danger);">Urgent</b> means runway is already at or below the time it would take to print and ship the restock (the Threshold column); those are listed first.</div>
       <div style="overflow-x:auto;">
       <table class="ps-table">
         <thead><tr><th>Product</th><th style="width:90px">Runway</th><th style="width:80px">Stock</th><th style="width:110px">Velocity</th><th style="width:100px">Threshold</th><th style="width:80px" title="Units of this product already on a job that hasn't finished yet">Queued</th><th style="width:70px" title="Additional units needed beyond Stock + Queued to reach ${settings.needsPrintTargetRunwayDays}d of runway at current velocity">Qty</th></tr></thead>
@@ -3150,7 +3154,8 @@ function renderJobs(){
       </div>
       ${needsPrint.some(r=>r.producedPending>0) ? `<div class="ps-hint" style="margin-top:8px;">* printed but not yet added to Shopify inventory -- Qty already accounts for these. They'll clear on their own once you ship them to fulfillment and Shopify's stock count actually goes up (syncing alone won't clear them, since that's not when they get added).</div>` : ''}
       <div class="ps-row" style="margin-top:14px;">
-        <button class="ps-btn primary" id="ps-needsprint-create-job">+ Create job from these ${needsPrint.length} product${needsPrint.length!==1?'s':''}</button>
+        <button class="ps-btn primary" id="ps-needsprint-create-job">+ Create job from all ${needsPrint.length} product${needsPrint.length!==1?'s':''} (${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units)</button>
+        ${(() => { const u = needsPrint.filter(r=>r.urgent); return (u.length>0 && u.length<needsPrint.length) ? `<button class="ps-btn ghost" id="ps-needsprint-create-urgent" style="margin-left:8px;">Urgent only (${u.length})</button>` : ''; })()}
       </div>
       `}
     </div>
@@ -3522,22 +3527,22 @@ function renderJobs(){
     });
   }
 
-  const needsPrintCreateBtn = document.getElementById('ps-needsprint-create-job');
-  if(needsPrintCreateBtn){
-    needsPrintCreateBtn.addEventListener('click', () => {
-      if(needsPrint.length===0) return;
-      const newId = uid('job');
-      jobs.push({
-        id: newId,
-        name: 'Needs printing – ' + new Date().toLocaleDateString(),
-        items: needsPrint.map(row => ({id: row.p.id, qty: row.targetQty})),
-        status: 'queued',
-        createdAt: new Date().toISOString(),
-        manualDone: 0
-      });
-      saveJobs(); renderJobs();
+  function createNeedsPrintJob(rows, label){
+    if(rows.length===0) return;
+    jobs.push({
+      id: uid('job'),
+      name: label + ' – ' + new Date().toLocaleDateString(),
+      items: rows.map(row => ({id: row.p.id, qty: row.targetQty})),
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      manualDone: 0
     });
+    saveJobs(); renderJobs();
   }
+  const needsPrintCreateBtn = document.getElementById('ps-needsprint-create-job');
+  if(needsPrintCreateBtn) needsPrintCreateBtn.addEventListener('click', () => createNeedsPrintJob(needsPrint, 'Needs printing'));
+  const needsPrintUrgentBtn = document.getElementById('ps-needsprint-create-urgent');
+  if(needsPrintUrgentBtn) needsPrintUrgentBtn.addEventListener('click', () => createNeedsPrintJob(needsPrint.filter(r=>r.urgent), 'Urgent restock'));
 }
 
 let changeSpoolOpenFor = new Set(); // session-only: which printer cards have the Change Spool picker open
@@ -10015,7 +10020,7 @@ function renderSettings(){
     </div>
     <div class="ps-panel">
       <div class="ps-panel-title"><span class="dot"></span>Needs-to-be-printed Target</div>
-      <div class="ps-hint" style="margin-bottom:12px;">Drives the Jobs tab's "Needs to be printed" panel. When a product is flagged, it's queued to print enough to reach this many days of stock at current velocity — not just enough to clear the alert — so one print run actually resolves it instead of setting up the next re-trigger. 60 days (2 months) is a first guess while there's not yet enough sales history to discern true demand; revisit once there is.</div>
+      <div class="ps-hint" style="margin-bottom:12px;">Drives the Jobs tab's "Needs to be printed" panel. Every product with less than this many days of stock (counting what's already on jobs) is listed, with a Qty that tops it back up to this target at current velocity. Products whose runway is already shorter than the time to print and ship are flagged urgent. 60 days (2 months) is a first guess while there's not yet enough sales history to discern true demand; revisit once there is.</div>
       <div class="ps-row" style="align-items:flex-end;">
         ${editingNeedsPrintTarget ? `
         <div class="ps-field" style="flex:1;">
