@@ -8668,20 +8668,45 @@ function ensureInventoryTargetJob(){
 // fast. Edits are staged in missingStartPending (nothing re-renders while
 // you type/pick, so rows don't jump around) and committed together with
 // "Save". Bulk tools: apply one date to all checked rows, or fill every
-// row with that product's first logged print date as a suggestion.
+// row with that product's first Shopify sale as a suggestion.
 let missingStartOpen = true;
 let missingStartMappedOnly = false;
 let missingStartPending = new Map(); // productId -> 'YYYY-MM-DD'
 let missingStartChecked = new Set();
 
-function productFirstPrintDate(productId){
-  let earliest = null;
-  productionLog.forEach(e => {
-    if(e.productId !== productId || e.isTest || !e.actualStart) return;
-    const d = new Date(e.actualStart);
-    if(!earliest || d < earliest) earliest = d;
-  });
-  return earliest;
+// First Shopify sale per product, from the shopify-first-sales Edge
+// Function (looked up once per page load when the report is open, or on
+// "Refresh"). firstSaleData = { allOrdersAccess, results: { productId: { firstSaleAt, sku } } }
+let firstSaleData = null;
+let firstSaleStatus = 'idle'; // 'idle' | 'loading' | 'done' | 'error'
+let firstSaleError = '';
+
+async function fetchFirstSales(){
+  if(!sb) return;
+  const products = catalog
+    .filter(p => !p.archived && !p.startDate && (p.shopifySkus||[]).length>0)
+    .map(p => ({ id: p.id, skus: p.shopifySkus }));
+  if(products.length===0){ firstSaleStatus = 'done'; firstSaleData = { allOrdersAccess: true, results: {} }; renderInventory(); return; }
+  firstSaleStatus = 'loading'; firstSaleError = '';
+  renderInventory();
+  try {
+    const { data, error } = await sb.functions.invoke('shopify-first-sales', { body: { products } });
+    if(error) throw error;
+    if(!data || data.ok === false) throw new Error((data && data.error) || 'Lookup failed');
+    firstSaleData = { allOrdersAccess: !!data.allOrdersAccess, results: data.results || {} };
+    firstSaleStatus = 'done';
+  } catch(err){
+    firstSaleStatus = 'error';
+    firstSaleError = (err && err.message) || String(err);
+  }
+  renderInventory();
+}
+
+// Shopify only shares ~60 days of orders without read_all_orders, so a
+// first sale near that edge may really be older.
+function firstSaleMaybeEarlier(iso){
+  if(!firstSaleData || firstSaleData.allOrdersAccess || !iso) return false;
+  return (Date.now() - new Date(iso).getTime()) > 55*24*60*60*1000;
 }
 
 function missingStartDateProducts(){
@@ -8699,18 +8724,27 @@ function renderMissingStartDatePanel(){
       </div>`;
   }
   const rows = list.map(p => {
-    const first = productFirstPrintDate(p.id);
-    const firstVal = first ? toLocalInputValue(first).slice(0,10) : '';
     const skuCount = (p.shopifySkus||[]).length;
+    const fs = firstSaleData && firstSaleData.results[p.id];
+    let firstCell;
+    if(skuCount===0) firstCell = '<span class="ps-hint">no Shopify SKU</span>';
+    else if(firstSaleStatus==='loading') firstCell = '<span class="ps-hint">looking up…</span>';
+    else if(!fs) firstCell = firstSaleStatus==='error' ? '—' : '<span class="ps-hint">not looked up yet</span>';
+    else if(!fs.firstSaleAt) firstCell = '<span class="ps-hint">no sales yet</span>';
+    else {
+      const d = new Date(fs.firstSaleAt);
+      const val = toLocalInputValue(d).slice(0,10);
+      const warn = firstSaleMaybeEarlier(fs.firstSaleAt)
+        ? ` <span title="Shopify only shares the last 60 days of orders with this app, so the real first sale may be earlier" style="color:var(--heat);cursor:help;">⚠</span>` : '';
+      firstCell = `${d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}${warn} <button class="ps-btn ghost small" data-action="msd-use-first" data-date="${val}" title="First sold as ${escapeHtml(fs.sku||'')} — use this as the start date">Use</button>`;
+    }
     const pending = missingStartPending.get(p.id) || '';
     return `
       <tr data-id="${p.id}">
         <td style="width:28px;"><input type="checkbox" data-action="msd-check" ${missingStartChecked.has(p.id)?'checked':''} /></td>
         <td>${renderTag(p.type)} &nbsp;${escapeHtml(p.name)}</td>
         <td class="mono ps-hint">${skuCount>0 ? skuCount+' SKU'+(skuCount!==1?'s':'') : '—'}</td>
-        <td class="ps-hint" style="white-space:nowrap;">${first
-          ? `${first.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})} <button class="ps-btn ghost small" data-action="msd-use-first" data-date="${firstVal}" title="Use the first logged print date as the start date">Use</button>`
-          : '—'}</td>
+        <td class="ps-hint" style="white-space:nowrap;">${firstCell}</td>
         <td><input class="ps-input" type="date" data-action="msd-date" value="${escapeHtml(pending)}" style="width:140px;padding:3px 6px;${pending?'border-color:var(--heat);':''}" /></td>
       </tr>`;
   }).join('');
@@ -8721,7 +8755,12 @@ function renderMissingStartDatePanel(){
         <span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">${missingStartOpen?'▾':'▸'} (${allMissing.length})</span>
       </div>
       ${missingStartOpen ? `
-      <div class="ps-hint" style="margin-bottom:10px;">Active products with no velocity start date — the Shopify sync falls back to a flat 90-day window for these, which under-counts velocity for anything that's been on sale less than 90 days. Pick dates below (or use the bulk tools), then hit Save. "First printed" is your earliest logged print of that product, as a starting suggestion.</div>
+      <div class="ps-hint" style="margin-bottom:10px;">Active products with no velocity start date — the Shopify sync falls back to a flat 90-day window for these, which under-counts velocity for anything that's been on sale less than 90 days. Pick dates below (or use the bulk tools), then hit Save. "First sale" is the earliest Shopify order for any of that product's SKUs, as a suggestion.</div>
+      <div class="ps-hint" style="margin-bottom:10px;">${
+        firstSaleStatus==='loading' ? 'Looking up first sales from Shopify…'
+        : firstSaleStatus==='error' ? `<span style="color:var(--danger);">Couldn't look up first sales: ${escapeHtml(firstSaleError)}</span> — is the <span class="mono">shopify-first-sales</span> Edge Function deployed? <a href="#" id="ps-msd-refresh-first" style="color:var(--cool);">Try again</a>`
+        : firstSaleStatus==='done' ? `First sales from Shopify. <a href="#" id="ps-msd-refresh-first" style="color:var(--cool);">Refresh</a>${firstSaleData && !firstSaleData.allOrdersAccess ? ` <span style="color:var(--heat);">— ⚠ this Shopify app can only see the last 60 days of orders (no <span class="mono">read_all_orders</span> scope), so dates marked ⚠ may be later than the real first sale.</span>` : ''}`
+        : ''}</div>
       <div class="ps-row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
         <label class="ps-hint" style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input type="checkbox" id="ps-msd-mapped-only" ${missingStartMappedOnly?'checked':''} /> Shopify-mapped only
@@ -8729,12 +8768,12 @@ function renderMissingStartDatePanel(){
         <span style="flex:1;"></span>
         <input class="ps-input" type="date" id="ps-msd-bulk-date" style="width:140px;padding:3px 6px;" />
         <button class="ps-btn small" id="ps-msd-apply-checked">Apply to checked</button>
-        <button class="ps-btn ghost small" id="ps-msd-fill-first" title="Fill every empty row below with that product's first logged print date">Fill all with first-print date</button>
+        <button class="ps-btn ghost small" id="ps-msd-fill-first" title="Fill every empty row below with that product's first Shopify sale date">Fill all with first-sale date</button>
       </div>
       ${list.length===0 ? '<div class="ps-empty">Nothing missing with this filter.</div>' : `
       <div style="overflow-x:auto;max-height:460px;overflow-y:auto;">
         <table class="ps-table">
-          <thead><tr><th><input type="checkbox" id="ps-msd-check-all" title="Check / uncheck all" /></th><th>Product</th><th style="width:70px">SKUs</th><th style="width:150px">First printed</th><th style="width:150px">Start date</th></tr></thead>
+          <thead><tr><th><input type="checkbox" id="ps-msd-check-all" title="Check / uncheck all" /></th><th>Product</th><th style="width:70px">SKUs</th><th style="width:170px">First sale</th><th style="width:150px">Start date</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`}
@@ -8751,6 +8790,12 @@ function wireMissingStartDatePanel(root){
   if(toggle) toggle.addEventListener('click', () => { missingStartOpen = !missingStartOpen; renderInventory(); });
   const saveBtn = document.getElementById('ps-msd-save');
   if(!saveBtn) return;
+  const refreshFirst = document.getElementById('ps-msd-refresh-first');
+  if(refreshFirst) refreshFirst.addEventListener('click', (ev) => { ev.preventDefault(); fetchFirstSales(); });
+  // Look up first sales automatically the first time the open report is
+  // actually on screen (deferred so it doesn't run mid-render). Opening the
+  // Inventory tab later triggers it via switchToTab().
+  if(firstSaleStatus==='idle' && sb && root.style.display !== 'none') setTimeout(() => { if(firstSaleStatus==='idle') fetchFirstSales(); }, 0);
 
   function updateSave(){
     const n = Array.from(missingStartPending.values()).filter(Boolean).length;
@@ -10852,6 +10897,9 @@ function switchToTab(target){
   PS_TAB_NAMES.forEach(name => {
     document.getElementById('ps-tab-'+name).style.display = (name===target) ? '' : 'none';
   });
+  // First visit to the Inventory tab: look up first Shopify sales for the
+  // Missing Velocity Start Dates report (only if it's open and has rows).
+  if(target==='inventory' && sb && missingStartOpen && firstSaleStatus==='idle' && document.getElementById('ps-msd-save')) fetchFirstSales();
 }
 
 function setupTabs(){
