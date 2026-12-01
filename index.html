@@ -1070,6 +1070,8 @@ function reconcileStockLedger(){
 // fulfillment while the same number sold in between never register as a
 // rise, so their credit never clears.
 let clearPendingArmed = false;
+// Jobs tab "Needs to be printed" panel open/closed, remembered in this browser.
+let needsPrintOpen = (() => { try { return localStorage.getItem('ps-needsprint-open') !== '0'; } catch(e){ return true; } })();
 function markAllProducedAsInShopify(){
   Object.keys(shopifySync).forEach(productId => {
     const stockNow = Number(shopifySync[productId].current_stock);
@@ -3198,8 +3200,13 @@ function renderJobs(){
 
   root.innerHTML = `
     <div class="ps-panel">
-      <div class="ps-panel-title"><span class="dot"></span>Needs to be printed</div>
-      ${!sb ? `
+      <div class="ps-panel-title" data-action="needsprint-toggle" style="cursor:pointer;${needsPrintOpen?'':'margin-bottom:0;'}">
+        <span class="dot"></span>Needs to be printed
+        ${sb && needsPrint.length>0 ? `<span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">(${needsPrint.length} product${needsPrint.length!==1?'s':''} · ${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units${needsPrint.some(r=>r.urgent) ? ` · <span style="color:var(--danger);">${needsPrint.filter(r=>r.urgent).length} urgent</span>` : ''})</span>` : ''}
+        <span style="flex:1;"></span>
+        <button class="ps-btn ghost small" style="text-transform:none;letter-spacing:0;">${needsPrintOpen?'Hide ▴':'Show ▾'}</button>
+      </div>
+      ${!needsPrintOpen ? '' : !sb ? `
       <div class="ps-empty">This panel needs Supabase configured (same as the Catalog and Inventory tabs' Shopify sync) — it's not available in offline/local-only mode.</div>
       ` : needsPrint.length===0 ? `
       <div class="ps-hint" style="margin-bottom:0;">Every synced product has at least ${settings.needsPrintTargetRunwayDays} days of stock (counting what's already on queued/active jobs). Nothing to restock right now.</div>
@@ -3601,6 +3608,14 @@ function renderJobs(){
       manualDone: 0
     });
     saveJobs(); renderJobs();
+  }
+  const needsPrintToggle = root.querySelector('[data-action="needsprint-toggle"]');
+  if(needsPrintToggle){
+    needsPrintToggle.addEventListener('click', () => {
+      needsPrintOpen = !needsPrintOpen;
+      try { localStorage.setItem('ps-needsprint-open', needsPrintOpen ? '1' : '0'); } catch(e){}
+      renderJobs();
+    });
   }
   const clearPendingBtn = document.getElementById('ps-needsprint-clear-pending');
   if(clearPendingBtn){
