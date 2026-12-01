@@ -63,6 +63,9 @@
   table.ps-table { width:100%; border-collapse: collapse; }
   table.ps-table th { text-align:left; font-size:10.5px; text-transform:uppercase; letter-spacing:0.5px; color: var(--muted); font-weight:600; padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
   table.ps-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  /* Inventory Report has 10 columns in a ~960px panel -- tighter cell padding so it fits without side-scrolling. */
+  table.ps-table.ps-inv-table th { padding: 0 5px 8px; }
+  table.ps-table.ps-inv-table td { padding: 6px 5px; }
   table.ps-table tr:last-child td { border-bottom: none; }
   /* Stock table only: fixed layout so the narrow numeric/date columns
      actually stay narrow instead of the browser widening them to fit an
@@ -9050,7 +9053,7 @@ function renderInventory(){
   const rowsHtml = rows.map(r => {
     const p = r.p;
     const inTargetQty = targetJobForDisplay ? (targetJobForDisplay.items.find(it=>it.id===p.id)?.qty || 0) : 0;
-    const skuCell = (r.skuCount>0 ? r.skuCount+' SKU'+(r.skuCount!==1?'s':'') : '—')
+    const skuCell = (r.skuCount>0 ? String(r.skuCount) : '—')
       + (r.unmatchedCount>0 ? ` <span class="ps-hint" style="color:var(--danger)" title="${escapeHtml((r.sync.unmatched_skus||[]).join(', '))} — mapped here but Shopify didn't recognize ${r.unmatchedCount>1?'them':'it'}">⚠ ${r.unmatchedCount} unmatched</span>` : '');
     const priceCell = p.salesPrice>0 ? '$'+Number(p.salesPrice).toFixed(2) : '—';
     const stockCell = r.stock!=null ? String(r.stock) : '—';
@@ -9064,10 +9067,10 @@ function renderInventory(){
       : `<span title="${escapeHtml(r.valueReason||'')}">—</span>`;
     return `
       <tr data-id="${p.id}">
-        <td style="white-space:nowrap;font-size:12.5px;">${renderTag(p.type)} <span style="margin-left:4px;">${escapeHtml(p.name)}</span></td>
-        <td class="ps-hint">${skuCell}</td>
+        <td style="font-size:12.5px;line-height:1.35;">${renderTag(p.type)} <span style="margin-left:2px;">${escapeHtml(p.name)}</span></td>
+        <td class="ps-hint mono" style="white-space:nowrap;">${skuCell}</td>
         <td class="mono ps-hint">${priceCell}</td>
-        <td><input class="ps-input" type="date" data-action="inventory-report-startdate" data-id="${p.id}" value="${escapeHtml(p.startDate||'')}" style="width:95px;padding:2px 4px;font-size:12px;" title="Velocity start date — set directly here, no need to open the editor" /></td>
+        <td><input class="ps-input" type="date" data-action="inventory-report-startdate" data-id="${p.id}" value="${escapeHtml(p.startDate||'')}" style="width:118px;padding:2px 3px;font-size:11.5px;" title="Velocity start date — set directly here, no need to open the editor" /></td>
         <td class="mono ps-hint">${stockCell}</td>
         <td class="mono ps-hint">${velocityCell}</td>
         <td class="mono ps-hint">${runwayCell}</td>
@@ -9075,7 +9078,7 @@ function renderInventory(){
         <td class="mono ps-hint">${priorityCell}</td>
         <td style="white-space:nowrap;">
           <button class="ps-btn small" data-action="inventory-add-to-job" data-id="${p.id}" title="${inTargetQty>0 ? `${inTargetQty} already in this job — click to add another` : 'Add 1 to the target job below'}">+ Job${inTargetQty>0?` (${inTargetQty})`:''}</button>
-          <button class="ps-btn ghost small" data-action="inventory-report-edit" data-id="${p.id}">Edit</button>
+          <button class="ps-btn ghost small" data-action="inventory-report-edit" data-id="${p.id}" title="Edit this product" style="padding:3px 6px;">✎</button>
         </td>
       </tr>
     `;
@@ -9134,8 +9137,8 @@ function renderInventory(){
       </div>
       ${rows.length===0 ? '<div class="ps-empty">No products match these filters.</div>' : `
       <div style="overflow-x:auto;">
-      <table class="ps-table">
-        <thead><tr>${th('name','Product','170px')}${th('sku','SKU','60px')}${th('price','Price','60px')}${th('startDate','Start date','105px')}${th('stock','Stock','52px')}${th('velocity','Velocity','72px')}${th('runway','Runway','62px')}${th('profitPerHour','Profit/hr','72px')}${th('priorityScore','Priority','62px')}<th style="width:110px"></th></tr></thead>
+      <table class="ps-table ps-inv-table" data-role="inv-report">
+        <thead><tr>${th('name','Product','auto')}${th('sku','SKUs','40px')}${th('price','Price','56px')}${th('startDate','Start date','124px')}${th('stock','Stock','44px')}${th('velocity','Velocity','70px')}${th('runway','Runway','56px')}${th('profitPerHour','Profit/hr','72px')}${th('priorityScore','Priority','56px')}<th style="width:96px"></th></tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
       </div>
