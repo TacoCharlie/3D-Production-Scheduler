@@ -1513,7 +1513,31 @@ function pauseSwapSpool(entryId, remainingMin, note){
   }
   e.spoolIdAtLogTime = newSpoolId;
 
+  // The printer's "time remaining" is the truth for when this finishes --
+  // the wall clock kept running while it was paused, the printer didn't.
+  // Recomputed from scratch on every swap (remainingMin is absolute), so
+  // multiple pauses don't stack errors. Not clamped to plannedMin: if the
+  // printer says more time is left than planned, believe the printer.
+  applyTimeRemaining(e, remainingMin);
+
   saveSpools(); saveLog();
+  return true;
+}
+
+// Sets a still-running print's finish to "now + what the printer says is
+// left", by storing the wall-clock vs printed-time gap as pauseOffsetMin
+// (see entryEstFinish). Shared by the spool-swap flow and the standalone
+// "Set time left" action.
+function applyTimeRemaining(e, remainingMin){
+  const wallElapsedMin = (Date.now() - new Date(e.actualStart).getTime())/60000;
+  e.pauseOffsetMin = Math.round((wallElapsedMin - ((e.plannedMin||0) - Math.max(0, remainingMin||0))) * 10) / 10;
+  e.notifiedFinishSoon = false; // the finish moved -- let the "finishing soon" alert fire again
+}
+function setEntryTimeRemaining(entryId, remainingMin){
+  const e = productionLog.find(x=>x.id===entryId);
+  if(!e || e.actualEnd || e.failed || !(e.plannedMin>0)) return false;
+  applyTimeRemaining(e, remainingMin);
+  saveLog();
   return true;
 }
 
@@ -1622,13 +1646,29 @@ function renderNotifStatus(){
     : 'Not enabled yet.';
 }
 
+// Print-clock vs wall-clock for a still-running print. Normally a print's
+// estimated finish is just actualStart + plannedMin. But while a print is
+// paused (e.g. mid-print spool swap) the wall clock keeps running and the
+// printer's doesn't, so that estimate drifts early. When Chadd confirms a
+// spool swap he enters the printer's own "time remaining"; pauseSwapSpool
+// stores the gap between wall-clock elapsed and printed-so-far as
+// pauseOffsetMin, and everything that estimates finish time / progress goes
+// through these helpers so the printer's number wins.
+function entryPauseOffsetMin(e){ return Number(e && e.pauseOffsetMin) || 0; }
+function entryEstFinish(e){
+  return new Date(new Date(e.actualStart).getTime() + ((e.plannedMin||0) + entryPauseOffsetMin(e))*60000);
+}
+function entryPrintElapsedMin(e, now){
+  return Math.max(0, ((now||new Date()) - new Date(e.actualStart))/60000 - entryPauseOffsetMin(e));
+}
+
 const NOTIFY_MIN_BEFORE = 5;
 function checkFinishNotifications(){
   if(typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   const now = new Date();
   productionLog.forEach(e => {
     if(e.actualEnd || e.failed || e.notifiedFinishSoon) return;
-    const estFinish = new Date(new Date(e.actualStart).getTime() + (e.plannedMin||0)*60000);
+    const estFinish = entryEstFinish(e);
     const minLeft = (estFinish - now) / 60000;
     if(minLeft <= NOTIFY_MIN_BEFORE){
       const product = catalog.find(p=>p.id===e.productId);
@@ -2155,7 +2195,7 @@ function computeLiveCursor(printerId, settings){
   const last = entries[0];
   const endTime = last.actualEnd
     ? new Date(last.actualEnd)
-    : new Date(new Date(last.actualStart).getTime() + last.plannedMin*60000);
+    : entryEstFinish(last);
   const withDowntime = new Date(endTime.getTime() + settings.downtimeMin*60000);
   const now = new Date();
   // A printer's next slot should never be treated as "available" in the
@@ -2486,7 +2526,7 @@ function getActualJobsForDay(printerId, dateKey){
     .filter(e => e.printerId === printerId && new Date(e.actualStart).toDateString() === dateKey)
     .map(e => {
       const product = catalog.find(p=>p.id===e.productId);
-      const end = e.actualEnd ? new Date(e.actualEnd) : new Date(new Date(e.actualStart).getTime() + (e.plannedMin||0)*60000);
+      const end = e.actualEnd ? new Date(e.actualEnd) : entryEstFinish(e);
       const testDesc = product && e.testLabel ? `${product.name} — ${e.testLabel}`
         : product ? product.name
         : e.testLabel ? e.testLabel
@@ -3626,8 +3666,8 @@ function renderStatus(){
       const name = inProgress.isTest
         ? 'Test: ' + (product && inProgress.testLabel ? `${product.name} — ${inProgress.testLabel}` : product ? product.name : (inProgress.testLabel||'untitled'))
         : (product ? (inProgress.unitsCompleted>1?inProgress.unitsCompleted+'× ':'')+product.name : '(deleted product)');
-      const estFinish = new Date(new Date(inProgress.actualStart).getTime() + (inProgress.plannedMin||0)*60000);
-      const elapsedMin = Math.max(0, (now - new Date(inProgress.actualStart))/60000);
+      const estFinish = entryEstFinish(inProgress);
+      const elapsedMin = entryPrintElapsedMin(inProgress, now);
       const overdue = now > estFinish;
       const progressPct = inProgress.plannedMin>0 ? Math.min(100, (elapsedMin/inProgress.plannedMin)*100) : 0;
       // Soonest-finishing first. A printer that's actively printing but has
@@ -3640,7 +3680,7 @@ function renderStatus(){
         timeCell = `<div class="ps-summary-cell"><div class="ps-summary-label" style="margin:0 0 4px;">TIME REMAINING</div><div class="ps-summary-num" style="color:var(--danger);">OVERDUE</div><div class="ps-summary-label">was due ${fmtClock(estFinish)}</div></div>`;
         overdueBanner = `<div class="ps-status-overdue-banner">⚠ Should be done by now — go check it</div>`;
       } else if(inProgress.plannedMin>0){
-        const remainingMin = Math.max(0, inProgress.plannedMin - elapsedMin);
+        const remainingMin = Math.max(0, (estFinish - now)/60000);
         timeCell = `<div class="ps-summary-cell"><div class="ps-summary-label" style="margin:0 0 4px;">TIME REMAINING</div><div class="ps-summary-num">${fmtDuration(remainingMin)}</div><div class="ps-summary-label">done ${fmtClock(estFinish)}</div></div>`;
       } else {
         timeCell = `<div class="ps-summary-cell"><div class="ps-summary-label" style="margin:0 0 4px;">TIME ELAPSED</div><div class="ps-summary-num">${fmtDuration(elapsedMin)}</div><div class="ps-summary-label">no estimate available</div></div>`;
@@ -3666,7 +3706,7 @@ function renderStatus(){
         <div class="ps-hprogress-track" title="${Math.round(progressPct)}% of estimated time elapsed">
           <div class="ps-hprogress-fill ${overdue?'overdue':''}" style="width:${progressPct}%;"></div>
         </div>
-        <div class="ps-hint mono">started ${fmtClock(new Date(inProgress.actualStart))}${inProgress.plannedMin>0 ? ` · ${fmtDuration(elapsedMin)} elapsed · ${Math.round(progressPct)}% of estimated time` : ''}</div>
+        <div class="ps-hint mono">started ${fmtClock(new Date(inProgress.actualStart))}${inProgress.plannedMin>0 ? ` · ${fmtDuration(elapsedMin)} ${entryPauseOffsetMin(inProgress)>0 ? `printed (paused ${fmtDuration(entryPauseOffsetMin(inProgress))})` : 'elapsed'} · ${Math.round(progressPct)}% of estimated time` : ''}</div>
       `;
     } else {
       timeCell = `<div class="ps-summary-cell"><div class="ps-summary-label" style="margin:0 0 4px;">TIME REMAINING</div><div class="ps-summary-num" style="color:var(--muted);">—</div><div class="ps-summary-label">not printing</div></div>`;
@@ -4566,10 +4606,9 @@ let collapsedLogLiveStatus = new Set();
 function logEntryLiveStatusHtml(e, collapsed){
   const now = new Date();
   const printer = printers.find(p=>p.id===e.printerId);
-  const start = new Date(e.actualStart);
-  const elapsedMin = Math.max(0, (now - start)/60000);
+  const elapsedMin = entryPrintElapsedMin(e, now);
   const hasEstimate = e.plannedMin>0;
-  const estFinish = new Date(start.getTime() + (e.plannedMin||0)*60000);
+  const estFinish = entryEstFinish(e);
   const overdue = hasEstimate && now > estFinish;
   const progressPct = hasEstimate ? Math.min(100, (elapsedMin/e.plannedMin)*100) : 0;
 
@@ -4577,7 +4616,7 @@ function logEntryLiveStatusHtml(e, collapsed){
   // far along it is without the full block taking up room.
   if(collapsed){
     return hasEstimate ? `
-      <div class="ps-hprogress-track" style="margin:6px 0 0;height:4px;border:none;background:var(--line);" title="${fmtDuration(elapsedMin)} elapsed · ${Math.round(progressPct)}% of estimated time${overdue?' · OVERDUE':' · done '+fmtClock(estFinish)}">
+      <div class="ps-hprogress-track" style="margin:6px 0 0;height:4px;border:none;background:var(--line);" title="${fmtDuration(elapsedMin)} ${entryPauseOffsetMin(e)>0 ? 'printed' : 'elapsed'} · ${Math.round(progressPct)}% of estimated time${overdue?' · OVERDUE':' · done '+fmtClock(estFinish)}">
         <div class="ps-hprogress-fill ${overdue?'overdue':''}" style="width:${progressPct}%;"></div>
       </div>` : '';
   }
@@ -4593,7 +4632,7 @@ function logEntryLiveStatusHtml(e, collapsed){
     ? cell('Time elapsed', fmtDuration(elapsedMin), 'no estimate available')
     : overdue
       ? cell('Time remaining', 'OVERDUE', `was due ${fmtClock(estFinish)}`, 'color:var(--danger);')
-      : cell('Time remaining', fmtDuration(Math.max(0, e.plannedMin - elapsedMin)), `done ${fmtClock(estFinish)}`);
+      : cell('Time remaining', fmtDuration(Math.max(0, (estFinish - now)/60000)), `done ${fmtClock(estFinish)}`);
 
   const nominal = e.weightGAtLogTime || 0;
   const printFilCell = (nominal>0 && hasEstimate)
@@ -4619,7 +4658,7 @@ function logEntryLiveStatusHtml(e, collapsed){
       <div class="ps-hprogress-track" style="margin:0 0 4px;height:4px;border:none;background:var(--line);" title="${Math.round(progressPct)}% of estimated time elapsed">
         <div class="ps-hprogress-fill ${overdue?'overdue':''}" style="width:${progressPct}%;"></div>
       </div>
-      <div class="ps-hint mono" style="margin-bottom:8px;">${fmtDuration(elapsedMin)} elapsed · ${Math.round(progressPct)}% of estimated time</div>` : ''}
+      <div class="ps-hint mono" style="margin-bottom:8px;">${fmtDuration(elapsedMin)} ${entryPauseOffsetMin(e)>0 ? `printed (paused ${fmtDuration(entryPauseOffsetMin(e))})` : 'elapsed'} · ${Math.round(progressPct)}% of estimated time</div>` : ''}
       ${overdue ? `<div class="ps-hint" style="color:var(--danger);font-weight:700;margin-bottom:8px;">⚠ Should be done by now — go check it</div>` : ''}
       <div class="ps-row" style="gap:24px;flex-wrap:wrap;align-items:flex-start;">
         ${timeCell}
@@ -4656,6 +4695,7 @@ let editingJobNameId = null; // which job's name field is in edit mode
 let editingQueuedItemQty = null; // "jobId|itemId" of the queued-job line item whose qty is being edited
 let failingLogId = null; // which entry is showing the "confirm failed — how much filament?" prompt
 let splittingLogId = null; // which batch entry is showing the "how many of these failed?" prompt
+let adjustingTimeLogId = null; // which still-printing entry has the "set time left" mini form open
 let pausingLogId = null; // which entry is showing the "spool swapped mid-print — time remaining?" prompt
 // Which past days/weeks a person has manually expanded, keyed by
 // "machineId|dateKey" or "machineId|weekStartDateKey". Session-only — not
@@ -4796,14 +4836,14 @@ function renderLog(){
 
   const allEntriesSorted = productionLog.slice().sort((a,b) => new Date(b.actualStart) - new Date(a.actualStart));
   const entries = allEntriesSorted.filter(e =>
-    logHistoryMatchesFilters(e) || e.id===editingLogId || e.id===failingLogId || e.id===splittingLogId || e.id===pausingLogId
+    logHistoryMatchesFilters(e) || e.id===editingLogId || e.id===failingLogId || e.id===splittingLogId || e.id===pausingLogId || e.id===adjustingTimeLogId
   );
   const rows = entries.map(e => {
     const printer = printers.find(p=>p.id===e.printerId);
     const product = catalog.find(p=>p.id===e.productId);
 
     if(e.id === failingLogId){
-      const elapsedMin = Math.max(0, ((e.actualEnd ? new Date(e.actualEnd) : new Date()) - new Date(e.actualStart))/60000);
+      const elapsedMin = entryPrintElapsedMin(e, e.actualEnd ? new Date(e.actualEnd) : new Date());
       const fullWeight = e.weightGAtLogTime || 0;
       const estimate = (e.plannedMin>0 && fullWeight>0)
         ? Math.round(Math.min(1, elapsedMin/e.plannedMin) * fullWeight)
@@ -5023,6 +5063,7 @@ function renderLog(){
         <div class="ps-row" style="gap:6px;">
           ${!e.actualEnd && !e.failed ? '<button class="ps-btn small" data-action="finish">Mark finished now</button>' : ''}
           ${!e.actualEnd && !e.failed && !e.isTest ? '<button class="ps-btn ghost small" data-action="pause-spool">Pause — change spool</button>' : ''}
+          ${!e.actualEnd && !e.failed && e.plannedMin>0 ? '<button class="ps-btn ghost small" data-action="adjust-time" title="Enter the time remaining shown on the printer — e.g. after it was paused">Set time left</button>' : ''}
           ${!e.isTest && !e.failed && (e.unitsCompleted||1)>1 ? '<button class="ps-btn ghost small" data-action="split">Some failed…</button>' : ''}
           ${!e.failed
             ? `<button class="ps-btn ghost small" style="color:var(--danger)" data-action="${e.isTest?'fail-test':'fail'}">Mark failed</button>`
@@ -5030,6 +5071,16 @@ function renderLog(){
           <button class="ps-btn ghost small" data-action="edit">Edit</button>
           <button class="ps-btn ghost small" data-action="delete">✕</button>
         </div>
+        ${e.id===adjustingTimeLogId && !e.actualEnd && !e.failed ? `
+        <div style="flex-basis:100%;margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:4px;background:var(--panel-2);">
+          <div class="ps-hint" style="margin-bottom:8px;">Time remaining as shown on the printer right now. The finish time and progress will follow this instead of the clock (useful after a pause). Filament isn't changed.</div>
+          <div class="ps-row" style="align-items:flex-end;gap:8px;flex-wrap:wrap;">
+            <div class="ps-field" style="margin-bottom:0;"><span class="ps-field-label">Hours</span><input class="ps-input ps-narrow" style="width:70px;" type="number" min="0" id="ps-adjtime-h-${e.id}" value="0" /></div>
+            <div class="ps-field" style="margin-bottom:0;"><span class="ps-field-label">Minutes</span><input class="ps-input ps-narrow" style="width:70px;" type="number" min="0" max="59" id="ps-adjtime-m-${e.id}" value="0" /></div>
+            <button class="ps-btn primary small" data-action="adjust-time-save">Save</button>
+            <button class="ps-btn ghost small" data-action="adjust-time-cancel">Cancel</button>
+          </div>
+        </div>` : ''}
         ${liveBlock}
       </div>
     `;
@@ -6045,6 +6096,20 @@ function renderLog(){
         renderLog();
       });
     }
+    const adjustTimeBtn = row.querySelector('[data-action="adjust-time"]');
+    if(adjustTimeBtn) adjustTimeBtn.addEventListener('click', () => { adjustingTimeLogId = id; renderLog(); });
+    const adjustTimeSave = row.querySelector('[data-action="adjust-time-save"]');
+    if(adjustTimeSave){
+      adjustTimeSave.addEventListener('click', () => {
+        const h = Math.max(0, parseInt(document.getElementById('ps-adjtime-h-'+id).value,10)||0);
+        const m = Math.max(0, parseInt(document.getElementById('ps-adjtime-m-'+id).value,10)||0);
+        setEntryTimeRemaining(id, h*60+m);
+        adjustingTimeLogId = null;
+        regenerateIfActive();
+      });
+    }
+    const adjustTimeCancel = row.querySelector('[data-action="adjust-time-cancel"]');
+    if(adjustTimeCancel) adjustTimeCancel.addEventListener('click', () => { adjustingTimeLogId = null; renderLog(); });
     const pauseBtn = row.querySelector('[data-action="pause-spool"]');
     if(pauseBtn){
       pauseBtn.addEventListener('click', () => {
