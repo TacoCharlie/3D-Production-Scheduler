@@ -101,7 +101,8 @@
   .ps-picker-item.active { background:color-mix(in srgb, var(--heat) 22%, transparent); }
   .ps-picker-item.selected::after { content:' ✓'; color:var(--heat); }
   .ps-picker-empty { padding:10px 8px; color:var(--muted); font-size:12.5px; }
-  .ps-size-group-row td { background:var(--panel-2); cursor:pointer; user-select:none; font-weight:700; font-size:12px; letter-spacing:0.3px; }
+  .ps-size-group-row td { background:var(--panel-2); cursor:pointer; user-select:none; font-weight:700; font-size:12.5px; letter-spacing:0.3px; }
+  .ps-size-group-row.sub td { background:transparent; font-weight:600; font-size:12px; padding-left:30px; color:var(--muted); }
   .ps-input.ps-narrow { width: 58px; text-align:center; }
   .ps-input.ps-name { font-family:'Inter',sans-serif; }
   .ps-input:disabled { opacity: 0.35; }
@@ -7311,9 +7312,9 @@ let editingProductId = null; // null = browsing list; '_new' = add-product form;
 let expandedBatchPreview = new Set(); // catalog list only: which products show their read-only batch sub-rows
 let expandedCostBreakdown = new Set(); // catalog list only: which products show their cost breakdown sub-row
 let showArchivedProducts = false; // Catalog tab: whether the Archived Products panel is expanded
-// Catalog tab: which size groups are collapsed (by label, e.g. "2in", "No size"). Remembered in this browser.
-let collapsedCatalogSizes = (() => { try { return new Set(JSON.parse(localStorage.getItem('ps-catalog-collapsed-sizes')||'[]')); } catch(e){ return new Set(); } })();
-function saveCollapsedCatalogSizes(){ try { localStorage.setItem('ps-catalog-collapsed-sizes', JSON.stringify(Array.from(collapsedCatalogSizes))); } catch(e){} }
+// Catalog tab: which type / type+size groups are collapsed (keys like "t:vase", "t:vase|s:2in"). Remembered in this browser.
+let collapsedCatalogSizes = (() => { try { return new Set(JSON.parse(localStorage.getItem('ps-catalog-collapsed-groups')||'[]')); } catch(e){ return new Set(); } })();
+function saveCollapsedCatalogSizes(){ try { localStorage.setItem('ps-catalog-collapsed-groups', JSON.stringify(Array.from(collapsedCatalogSizes))); } catch(e){} }
 let expandedDoneJobs = new Set(); // Jobs tab: which Done cards show their item breakdown
 let collapsedActiveJobs = new Set(); // Jobs tab: which Active cards have been manually collapsed (defaults to expanded)
 let showLowSpools = false; // Filament tab: whether the low/near-empty spools group is expanded
@@ -8506,15 +8507,21 @@ function renderCatalogList(root){
       ${costBreakdownRow}
     `;
   };
-  // Grouped by size (smallest first, "No size" last), each group collapsible.
-  const catalogSizeGroups = groupProductsBySize(activeCatalog);
-  const productRows = catalogSizeGroups.map(g => {
-    const collapsed = collapsedCatalogSizes.has(g.label);
-    return `
-      <tr class="ps-size-group-row" data-action="toggle-catalog-size" data-size="${escapeHtml(g.label)}">
-        <td colspan="9">${collapsed?'▸':'▾'} ${escapeHtml(g.label)} <span class="ps-hint" style="font-weight:400;">(${g.products.length})</span></td>
-      </tr>
-      ${collapsed ? '' : g.products.map(productRowHtml).join('')}`;
+  // Grouped by type, then by size inside each type (smallest first, "No
+  // size" last). Every heading collapses; state is remembered.
+  const groupRow = (key, label, count, collapsed, sub) => `
+      <tr class="ps-size-group-row${sub?' sub':''}" data-action="toggle-catalog-size" data-size="${escapeHtml(key)}">
+        <td colspan="9">${collapsed?'▸':'▾'} ${escapeHtml(label)} <span class="ps-hint" style="font-weight:400;">(${count})</span></td>
+      </tr>`;
+  const productRows = groupProductsByTypeAndSize(activeCatalog).map(tg => {
+    const tCollapsed = collapsedCatalogSizes.has(tg.key);
+    let html = groupRow(tg.key, tg.label, tg.products.length, tCollapsed, false);
+    if(tCollapsed) return html;
+    if(!tg.sizes) return html + tg.products.map(productRowHtml).join('');
+    return html + tg.sizes.map(sg => {
+      const sCollapsed = collapsedCatalogSizes.has(sg.key);
+      return groupRow(sg.key, sg.label, sg.products.length, sCollapsed, true) + (sCollapsed ? '' : sg.products.map(productRowHtml).join(''));
+    }).join('');
   }).join('');
 
   const archivedRows = archivedCatalog.map(p => `
@@ -8654,7 +8661,7 @@ function renderCatalogList(root){
   root.querySelectorAll('[data-action="catalog-sizes-all"]').forEach(btn => {
     btn.addEventListener('click', () => {
       if(btn.getAttribute('data-open')==='1') collapsedCatalogSizes = new Set();
-      else collapsedCatalogSizes = new Set(groupProductsBySize(catalog.filter(p=>!p.archived)).map(g=>g.label));
+      else collapsedCatalogSizes = new Set(groupProductsByTypeAndSize(catalog.filter(p=>!p.archived)).map(g=>g.key));
       saveCollapsedCatalogSizes(); renderCatalog();
     });
   });
@@ -9347,7 +9354,7 @@ function renderProductEditor(root){
           <datalist id="ps-editor-size-list">${Array.from(new Set(catalog.map(productSize).filter(Boolean))).sort((a,b)=>parseFloat(a)-parseFloat(b)).map(sz=>`<option value="${escapeHtml(sz)}"></option>`).join('')}</datalist>
         </div>
       </div>
-      <div class="ps-hint" style="margin-top:4px;">Size groups this product in the Catalog list and every product dropdown. Leave it blank to use the size in the name${sizeFromName(p.name) ? ` (<b>${escapeHtml(sizeFromName(p.name))}</b>)` : ''}.</div>
+      <div class="ps-hint" style="margin-top:4px;">Size groups this product within its type (e.g. Vase → 2in) in the Catalog list and every product dropdown. Leave it blank to use the size in the name${sizeFromName(p.name) ? ` (<b>${escapeHtml(sizeFromName(p.name))}</b>)` : ''}.</div>
 
       <div class="ps-hint" style="margin:12px 0 8px;">Have a sliced .gcode for this? Import it and these fields fill in automatically — or just type the numbers in.</div>
       <input type="file" id="ps-editor-gcode-file" accept=".gcode,.gco,.g" style="display:none;" />
@@ -10039,12 +10046,38 @@ function groupProductsBySize(products){
       return a.label.localeCompare(b.label);
     });
 }
-// <option>s for a product dropdown, grouped by size with <optgroup>s.
+// Type first, then size inside each type -- so a 4in vase and a 4in back
+// cutter never land in the same group just because they share a size.
+// Types follow the order on the Catalog tab's Product Types list; a type
+// with only one size (or no sizes at all) gets no size sub-groups.
+// Returns [{key, typeId, label, products, sizes:[{key, label, products}] | null}].
+function groupProductsByTypeAndSize(products){
+  const byType = new Map();
+  products.forEach(p => {
+    const t = types.some(x=>x.id===p.type) ? p.type : '';
+    if(!byType.has(t)) byType.set(t, []);
+    byType.get(t).push(p);
+  });
+  const order = types.map(t=>t.id).concat(['']);
+  return order.filter(t => byType.has(t)).map(t => {
+    const list = byType.get(t);
+    const typeObj = types.find(x=>x.id===t);
+    const label = typeObj ? typeObj.name : 'Other';
+    const sizeGroups = groupProductsBySize(list);
+    return {
+      key: 't:'+t, typeId: t, label, products: list,
+      sizes: sizeGroups.length>1 ? sizeGroups.map(g => ({key: 't:'+t+'|s:'+g.label, label: g.label, products: g.products})) : null
+    };
+  });
+}
+// <option>s for a product dropdown, in <optgroup>s by type and size
+// ("Vase — 2in", "Back Cutter — 4in", "Pumpkin").
 function productOptionsHtml(products, selectedId, labelFn){
-  return groupProductsBySize(products).map(g =>
-    `<optgroup label="${escapeHtml(g.label)}">${g.products.map(p =>
-      `<option value="${p.id}" ${p.id===selectedId?'selected':''}>${escapeHtml(labelFn ? labelFn(p) : p.name)}</option>`
-    ).join('')}</optgroup>`
+  const opt = p => `<option value="${p.id}" ${p.id===selectedId?'selected':''}>${escapeHtml(labelFn ? labelFn(p) : p.name)}</option>`;
+  return groupProductsByTypeAndSize(products).map(tg =>
+    tg.sizes
+      ? tg.sizes.map(sg => `<optgroup label="${escapeHtml(tg.label+' — '+(sg.label==='No size'?'no size':sg.label))}">${sg.products.map(opt).join('')}</optgroup>`).join('')
+      : `<optgroup label="${escapeHtml(tg.label)}">${tg.products.map(opt).join('')}</optgroup>`
   ).join('');
 }
 
