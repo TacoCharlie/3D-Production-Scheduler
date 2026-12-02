@@ -89,6 +89,19 @@
     border-radius: 4px; padding: 6px 8px; font-size: 13px; font-family:'JetBrains Mono',monospace; width: 100%;
   }
   .ps-input:focus, .ps-select:focus { outline: 1px solid var(--heat); border-color: var(--heat); }
+  /* Searchable, size-grouped product picker (wraps a hidden native <select class="ps-product-select">). */
+  .ps-picker { position:relative; }
+  .ps-picker-btn { width:100%; text-align:left; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:24px; position:relative; }
+  .ps-picker-btn::after { content:'▾'; position:absolute; right:9px; top:50%; transform:translateY(-50%); color:var(--muted); font-size:11px; }
+  .ps-picker-pop { position:absolute; top:calc(100% + 4px); left:0; min-width:100%; width:max-content; max-width:min(420px, 92vw); z-index:60; background:var(--panel-2); border:1px solid var(--line); border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,0.45); padding:6px; }
+  .ps-picker-list { max-height:320px; overflow-y:auto; margin-top:6px; }
+  .ps-picker-group { font-size:11px; letter-spacing:0.3px; color:var(--muted); font-weight:700; padding:8px 8px 3px; }
+  .ps-picker-item { padding:6px 8px 6px 14px; border-radius:4px; cursor:pointer; font-size:13px; white-space:nowrap; }
+  .ps-picker-item.top { padding-left:8px; }
+  .ps-picker-item.active { background:color-mix(in srgb, var(--heat) 22%, transparent); }
+  .ps-picker-item.selected::after { content:' ✓'; color:var(--heat); }
+  .ps-picker-empty { padding:10px 8px; color:var(--muted); font-size:12.5px; }
+  .ps-size-group-row td { background:var(--panel-2); cursor:pointer; user-select:none; font-weight:700; font-size:12px; letter-spacing:0.3px; }
   .ps-input.ps-narrow { width: 58px; text-align:center; }
   .ps-input.ps-name { font-family:'Inter',sans-serif; }
   .ps-input:disabled { opacity: 0.35; }
@@ -3070,7 +3083,7 @@ function renderJobs(){
   const queuedCards = queued.map(job => {
     const t = jobTotals(job);
     const availableProducts = catalog.filter(p => !p.archived && !job.items.some(it=>it.id===p.id));
-    const addOptions = availableProducts.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+    const addOptions = productOptionsHtml(availableProducts);
     return `
       <div class="ps-printer-card" data-jobid="${job.id}">
         <div class="ps-printer-top">
@@ -3091,7 +3104,7 @@ function renderJobs(){
         </div>
         `}
         <div class="ps-row" style="margin-top:10px;flex-wrap:wrap;">
-          <select class="ps-select" data-action="job-add-select" style="max-width:200px;">
+          <select class="ps-select ps-product-select" data-action="job-add-select" style="max-width:260px;flex:1;min-width:200px;">
             <option value="">Choose a product…</option>
             ${addOptions}
           </select>
@@ -3113,7 +3126,7 @@ function renderJobs(){
     const timePct = t.totalMin>0 ? (timeSpentMin/t.totalMin)*100 : 0;
     const isEditing = editingJobId === job.id;
     const availableProductsActive = catalog.filter(p => !p.archived && !job.items.some(it=>it.id===p.id));
-    const addOptionsActive = availableProductsActive.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+    const addOptionsActive = productOptionsHtml(availableProductsActive);
     // Detect drift between manualDone and what the real logged entries
     // actually support — same computation Recalculate applies, just
     // read-only here so it can be flagged before you'd otherwise only
@@ -3155,7 +3168,7 @@ function renderJobs(){
         <div class="ps-hint" style="margin-bottom:8px;">${fmtDuration(timeSpentMin)} of ${fmtDuration(t.totalMin)} estimated print time (${timePct.toFixed(0)}%)</div>
         <div class="ps-joblist">${renderJobItemRows(job, false)}</div>
         <div class="ps-row" style="margin-top:10px;flex-wrap:wrap;">
-          <select class="ps-select" data-action="job-add-select-active" style="max-width:200px;">
+          <select class="ps-select ps-product-select" data-action="job-add-select-active" style="max-width:260px;flex:1;min-width:200px;">
             <option value="">Choose a product…</option>
             ${addOptionsActive}
           </select>
@@ -4850,7 +4863,7 @@ function renderLog(){
   const logPickableCatalog = catalog.filter(p=>!p.archived);
   if(!logPickableCatalog.some(p=>p.id===logFormSelection.productId)) logFormSelection.productId = logPickableCatalog[0] ? logPickableCatalog[0].id : null;
   const printerOptions = printers.filter(p=>!p.retired).map(p => `<option value="${p.id}" ${p.id===logFormSelection.printerId?'selected':''}>${escapeHtml(p.name)}${p.status==='down'?' (down)':''}</option>`).join('');
-  const productOptions = logPickableCatalog.map(p => `<option value="${p.id}" ${p.id===logFormSelection.productId?'selected':''}>${escapeHtml(p.name)}</option>`).join('');
+  const productOptions = productOptionsHtml(logPickableCatalog, logFormSelection.productId);
 
   const allEntriesSorted = productionLog.slice().sort((a,b) => new Date(b.actualStart) - new Date(a.actualStart));
   const entries = allEntriesSorted.filter(e =>
@@ -4967,8 +4980,9 @@ function renderLog(){
 
     if(e.id === editingLogId){
       const pOpts = printers.map(p => `<option value="${p.id}" ${p.id===e.printerId?'selected':''}>${escapeHtml(p.name)}${p.retired?' (retired)':(p.status==='down'?' (down)':'')}</option>`).join('');
-      const dOpts = catalog.map(p => `<option value="${p.id}" ${p.id===e.productId?'selected':''}>${escapeHtml(p.name)}${p.archived?' (archived)':''}</option>`).join('');
-      const testDOpts = `<option value="">— not a specific product —</option>` + catalog.map(p => `<option value="${p.id}" ${e.productId===p.id?'selected':''}>${escapeHtml(p.name)}${p.archived?' (archived)':''}</option>`).join('');
+      const archivedLabel = p => p.name + (p.archived ? ' (archived)' : '');
+      const dOpts = productOptionsHtml(catalog, e.productId, archivedLabel);
+      const testDOpts = `<option value="">— not a specific product —</option>` + productOptionsHtml(catalog, e.productId, archivedLabel);
       const isTestEdit = !!e.isTest;
       return `
         <div class="ps-log-entry" data-id="${e.id}" data-editing="1" style="flex-direction:column;align-items:stretch;">
@@ -4983,7 +4997,7 @@ function renderLog(){
             </div>
             <div class="ps-field" id="ps-edit-product-field" style="flex:1;min-width:150px;margin-bottom:0;${isTestEdit?'display:none;':''}">
               <span class="ps-field-label">Product</span>
-              <select class="ps-select" data-edit-field="productId">${dOpts}</select>
+              <select class="ps-select ps-product-select" data-edit-field="productId">${dOpts}</select>
             </div>
             <div class="ps-field" id="ps-edit-batch-field" style="flex:1;min-width:150px;margin-bottom:0;${isTestEdit?'display:none;':''}">
               <span class="ps-field-label">Batch</span>
@@ -4995,7 +5009,7 @@ function renderLog(){
             </div>
             <div class="ps-field" id="ps-edit-testproduct-field" style="flex:1;min-width:150px;margin-bottom:0;${isTestEdit?'':'display:none;'}">
               <span class="ps-field-label">Product (optional)</span>
-              <select class="ps-select" data-edit-field="testProductId">${testDOpts}</select>
+              <select class="ps-select ps-product-select" data-edit-field="testProductId">${testDOpts}</select>
             </div>
             <div class="ps-field" id="ps-edit-testlabel-field" style="flex:1;min-width:150px;margin-bottom:0;${isTestEdit?'':'display:none;'}">
               <span class="ps-field-label">Note</span>
@@ -5135,7 +5149,7 @@ function renderLog(){
         </div>
         <div class="ps-field" id="ps-log-product-field" style="flex:1;min-width:160px;margin-bottom:0;">
           <span class="ps-field-label">Product</span>
-          <select class="ps-select" id="ps-log-product">${productOptions}</select>
+          <select class="ps-select ps-product-select" id="ps-log-product">${productOptions}</select>
         </div>
         <div class="ps-field" id="ps-log-batch-field" style="flex:1;min-width:160px;margin-bottom:0;">
           <span class="ps-field-label">Batch</span>
@@ -5148,7 +5162,7 @@ function renderLog(){
         </div>
         <div class="ps-field" id="ps-log-testproduct-field" style="flex:1;min-width:160px;margin-bottom:0;display:none;">
           <span class="ps-field-label">Product (optional)</span>
-          <select class="ps-select" id="ps-log-testproduct">
+          <select class="ps-select ps-product-select" id="ps-log-testproduct">
             <option value="">— not a specific product —</option>
             ${productOptions}
           </select>
@@ -5234,9 +5248,9 @@ function renderLog(){
         </div>
         <div class="ps-field" style="flex:1;min-width:150px;margin-bottom:0;">
           <span class="ps-field-label">Product</span>
-          <select class="ps-select" id="ps-log-filter-product">
+          <select class="ps-select ps-product-select" id="ps-log-filter-product">
             <option value="">All products</option>
-            ${catalog.map(p => `<option value="${p.id}" ${logHistoryProductId===p.id?'selected':''}>${escapeHtml(p.name)}${p.archived?' (archived)':''}</option>`).join('')}
+            ${productOptionsHtml(catalog, logHistoryProductId, p => p.name + (p.archived ? ' (archived)' : ''))}
           </select>
         </div>
         <div class="ps-field" style="flex:1;min-width:150px;margin-bottom:0;">
@@ -6276,7 +6290,7 @@ function renderEstimate(){
   const root = document.getElementById('ps-tab-estimate');
 
   const availableProducts = catalog.filter(p => !p.archived && !estimateItems.some(it=>it.id===p.id));
-  const addOptions = availableProducts.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+  const addOptions = productOptionsHtml(availableProducts);
 
   const rows = estimateItems.map((item, idx) => {
     const p = catalog.find(x=>x.id===item.id);
@@ -6316,7 +6330,7 @@ function renderEstimate(){
       </div>
       `}
       <div class="ps-row" style="margin-top:14px;flex-wrap:wrap;">
-        <select class="ps-select" id="ps-estimate-add-select" style="max-width:220px;">
+        <select class="ps-select ps-product-select" id="ps-estimate-add-select" style="max-width:280px;flex:1;min-width:200px;">
           <option value="">Choose a product…</option>
           ${addOptions}
         </select>
@@ -7297,6 +7311,9 @@ let editingProductId = null; // null = browsing list; '_new' = add-product form;
 let expandedBatchPreview = new Set(); // catalog list only: which products show their read-only batch sub-rows
 let expandedCostBreakdown = new Set(); // catalog list only: which products show their cost breakdown sub-row
 let showArchivedProducts = false; // Catalog tab: whether the Archived Products panel is expanded
+// Catalog tab: which size groups are collapsed (by label, e.g. "2in", "No size"). Remembered in this browser.
+let collapsedCatalogSizes = (() => { try { return new Set(JSON.parse(localStorage.getItem('ps-catalog-collapsed-sizes')||'[]')); } catch(e){ return new Set(); } })();
+function saveCollapsedCatalogSizes(){ try { localStorage.setItem('ps-catalog-collapsed-sizes', JSON.stringify(Array.from(collapsedCatalogSizes))); } catch(e){} }
 let expandedDoneJobs = new Set(); // Jobs tab: which Done cards show their item breakdown
 let collapsedActiveJobs = new Set(); // Jobs tab: which Active cards have been manually collapsed (defaults to expanded)
 let showLowSpools = false; // Filament tab: whether the low/near-empty spools group is expanded
@@ -8189,16 +8206,16 @@ function renderPrinterEfficiencyWidget(sinceDate){
 
 function renderShipping(){
   const root = document.getElementById('ps-tab-shipping');
-  const productOptions = catalog.filter(p=>!p.archived).map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+  const shippingProducts = catalog.filter(p=>!p.archived);
 
   const rows = shippingItems.map(item => {
     const p = catalog.find(x=>x.id===item.productId);
     const noWeight = p && !(p.weightG>0);
     return `
       <div class="ps-row" style="gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap;">
-        <select class="ps-select" style="flex:2;min-width:180px;" data-action="shipping-product" data-id="${item.id}">
+        <select class="ps-select ps-product-select" style="flex:2;min-width:180px;" data-action="shipping-product" data-id="${item.id}">
           <option value="">— pick a product —</option>
-          ${productOptions.replace(`value="${item.productId}"`, `value="${item.productId}" selected`)}
+          ${productOptionsHtml(shippingProducts, item.productId)}
         </select>
         <input class="ps-input ps-narrow" type="number" min="1" style="width:70px;" value="${item.qty}" data-action="shipping-qty" data-id="${item.id}" />
         ${noWeight ? `<span class="ps-hint" style="color:var(--danger);">no weight set for this product</span>` : ''}
@@ -8439,7 +8456,7 @@ function renderCatalogList(root){
   const activeCatalog = catalog.filter(p => !p.archived);
   const archivedCatalog = catalog.filter(p => p.archived);
 
-  const productRows = activeCatalog.map((p, idx) => {
+  const productRowHtml = (p) => {
     const printMin = p.timeH*60 + p.timeM;
     const incomplete = printMin<=0;
     const fileCount = Object.keys(p.projectFiles||{}).length;
@@ -8488,6 +8505,16 @@ function renderCatalogList(root){
       ${subRows}
       ${costBreakdownRow}
     `;
+  };
+  // Grouped by size (smallest first, "No size" last), each group collapsible.
+  const catalogSizeGroups = groupProductsBySize(activeCatalog);
+  const productRows = catalogSizeGroups.map(g => {
+    const collapsed = collapsedCatalogSizes.has(g.label);
+    return `
+      <tr class="ps-size-group-row" data-action="toggle-catalog-size" data-size="${escapeHtml(g.label)}">
+        <td colspan="9">${collapsed?'▸':'▾'} ${escapeHtml(g.label)} <span class="ps-hint" style="font-weight:400;">(${g.products.length})</span></td>
+      </tr>
+      ${collapsed ? '' : g.products.map(productRowHtml).join('')}`;
   }).join('');
 
   const archivedRows = archivedCatalog.map(p => `
@@ -8522,6 +8549,8 @@ function renderCatalogList(root){
         <button class="ps-btn primary" id="ps-add-product-btn">+ Add Product</button>
         ${sb ? `<button class="ps-btn" id="ps-shopify-sync-btn">Sync Shopify now</button>` : ''}
         ${sb ? `<span class="ps-hint" id="ps-shopify-sync-status">${shopifySyncStatusHint()}</span>` : ''}
+        <span style="flex:1;"></span>
+        ${activeCatalog.length>0 ? `<button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="1">Expand all</button><button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="0">Collapse all</button>` : ''}
       </div>
       ${activeCatalog.length===0 ? `<div class="ps-empty">${catalog.length===0 ? 'No products yet.' : 'No active products — everything is archived below.'}</div>` : `
       <div style="overflow-x:auto;">
@@ -8613,6 +8642,20 @@ function renderCatalogList(root){
     btn.addEventListener('click', () => {
       editingProductId = btn.getAttribute('data-id');
       renderCatalog();
+    });
+  });
+  root.querySelectorAll('[data-action="toggle-catalog-size"]').forEach(tr => {
+    tr.addEventListener('click', () => {
+      const label = tr.getAttribute('data-size');
+      if(collapsedCatalogSizes.has(label)) collapsedCatalogSizes.delete(label); else collapsedCatalogSizes.add(label);
+      saveCollapsedCatalogSizes(); renderCatalog();
+    });
+  });
+  root.querySelectorAll('[data-action="catalog-sizes-all"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if(btn.getAttribute('data-open')==='1') collapsedCatalogSizes = new Set();
+      else collapsedCatalogSizes = new Set(groupProductsBySize(catalog.filter(p=>!p.archived)).map(g=>g.label));
+      saveCollapsedCatalogSizes(); renderCatalog();
     });
   });
   const toggleArchivedProductsBtn = root.querySelector('[data-action="toggle-archived-products"]');
@@ -9298,7 +9341,13 @@ function renderProductEditor(root){
           <span class="ps-field-label">Type</span>
           <select class="ps-select" id="ps-editor-type">${typeOpts}</select>
         </div>
+        <div class="ps-field" style="flex:0 0 120px;margin-bottom:0;">
+          <span class="ps-field-label">Size</span>
+          <input class="ps-input" id="ps-editor-size" list="ps-editor-size-list" value="${escapeHtml(typeof p.size==='string' ? p.size : '')}" placeholder="${escapeHtml(sizeFromName(p.name) ? 'auto: '+sizeFromName(p.name) : 'none')}" title="Groups this product in the Catalog and in product dropdowns. Leave blank to use the size in the name." />
+          <datalist id="ps-editor-size-list">${Array.from(new Set(catalog.map(productSize).filter(Boolean))).sort((a,b)=>parseFloat(a)-parseFloat(b)).map(sz=>`<option value="${escapeHtml(sz)}"></option>`).join('')}</datalist>
+        </div>
       </div>
+      <div class="ps-hint" style="margin-top:4px;">Size groups this product in the Catalog list and every product dropdown. Leave it blank to use the size in the name${sizeFromName(p.name) ? ` (<b>${escapeHtml(sizeFromName(p.name))}</b>)` : ''}.</div>
 
       <div class="ps-hint" style="margin:12px 0 8px;">Have a sliced .gcode for this? Import it and these fields fill in automatically — or just type the numbers in.</div>
       <input type="file" id="ps-editor-gcode-file" accept=".gcode,.gco,.g" style="display:none;" />
@@ -9624,7 +9673,8 @@ function wireProductEditor(root, p, isNew){
       type: document.getElementById('ps-editor-type').value,
       timeH: Math.max(0, parseInt(document.getElementById('ps-editor-timeh').value)||0),
       timeM: Math.min(59, Math.max(0, parseInt(document.getElementById('ps-editor-timem').value)||0)),
-      weightG: Math.max(0, parseInt(document.getElementById('ps-editor-weight').value)||0)
+      weightG: Math.max(0, parseInt(document.getElementById('ps-editor-weight').value)||0),
+      size: normalizeSize(document.getElementById('ps-editor-size').value)
     };
   }
 
@@ -9634,6 +9684,7 @@ function wireProductEditor(root, p, isNew){
       if(!f.name){ alert('Give the product a name first.'); return; }
       const newId = uid('prod');
       const newProduct = {id:newId, name:f.name, type:f.type, timeH:f.timeH, timeM:f.timeM, weightG:f.weightG, projectFiles:{}, batchConfigs:[]};
+      if(f.size) newProduct.size = f.size;
       catalog.push(newProduct);
       priorityOrder.push(newId);
       const targetSelectEl = document.getElementById('ps-editor-pending-target');
@@ -9667,9 +9718,10 @@ function wireProductEditor(root, p, isNew){
     product.timeH = f.timeH;
     product.timeM = f.timeM;
     product.weightG = f.weightG;
+    if(f.size) product.size = f.size; else delete product.size; // blank = use the size in the name
     saveCatalog(); regenerateIfActive();
   }
-  ['ps-editor-name','ps-editor-type','ps-editor-timeh','ps-editor-timem','ps-editor-weight'].forEach(fieldId => {
+  ['ps-editor-name','ps-editor-type','ps-editor-timeh','ps-editor-timem','ps-editor-weight','ps-editor-size'].forEach(fieldId => {
     document.getElementById(fieldId).addEventListener('change', () => saveProductFieldsFromForm(p));
   });
 
@@ -9951,6 +10003,165 @@ function wireProductEditor(root, p, isNew){
 }
 
 function escapeHtml(s){ return (s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ---------- Size: the grouping layer on top of Type ----------
+// A product's size comes from its own "Size" field if set (product editor),
+// otherwise it's read from the name ("Vase 1 - Baluster - 4in" -> 4in,
+// "Ornament Half - Top Indent 1.5in" -> 1.5in). No size found -> "No size".
+function normalizeSize(raw){
+  const t = String(raw||'').trim().toLowerCase().replace(/\s+/g,'');
+  if(!t) return '';
+  const m = t.match(/^(\d+(?:\.\d+)?)(?:in|inch|inches|")?$/);
+  return m ? m[1]+'in' : String(raw).trim();
+}
+function sizeFromName(name){
+  const all = String(name||'').match(/\d+(?:\.\d+)?\s*(?:in\b|")/gi);
+  return all ? normalizeSize(all[all.length-1]) : '';
+}
+function productSize(p){
+  if(!p) return '';
+  return (typeof p.size === 'string' && p.size.trim()) ? p.size.trim() : sizeFromName(p.name);
+}
+// [{size, label, products}] in size order (smallest first), "No size" last.
+// Products keep their catalog order inside each group.
+function groupProductsBySize(products){
+  const map = new Map();
+  products.forEach(p => {
+    const sz = productSize(p);
+    if(!map.has(sz)) map.set(sz, []);
+    map.get(sz).push(p);
+  });
+  return Array.from(map.entries()).map(([size, list]) => ({size, label: size || 'No size', products: list}))
+    .sort((a,b) => {
+      if(!a.size) return 1; if(!b.size) return -1;
+      const na = parseFloat(a.size), nb = parseFloat(b.size);
+      if(!isNaN(na) && !isNaN(nb) && na!==nb) return na-nb;
+      return a.label.localeCompare(b.label);
+    });
+}
+// <option>s for a product dropdown, grouped by size with <optgroup>s.
+function productOptionsHtml(products, selectedId, labelFn){
+  return groupProductsBySize(products).map(g =>
+    `<optgroup label="${escapeHtml(g.label)}">${g.products.map(p =>
+      `<option value="${p.id}" ${p.id===selectedId?'selected':''}>${escapeHtml(labelFn ? labelFn(p) : p.name)}</option>`
+    ).join('')}</optgroup>`
+  ).join('');
+}
+
+// ---------- Searchable product picker ----------
+// Any <select class="ps-product-select"> is upgraded in place: the native
+// select stays (hidden) as the source of truth -- existing code keeps
+// reading .value and listening for 'change' -- and a button + popover with
+// a type-to-filter box and size headings sits on top of it. A
+// MutationObserver (see startApp) upgrades selects as tabs re-render.
+let openPicker = null;
+function closeOpenPicker(){
+  if(openPicker){ openPicker.pop.style.display = 'none'; openPicker = null; }
+}
+document.addEventListener('mousedown', (ev) => {
+  if(openPicker && !openPicker.wrap.contains(ev.target)) closeOpenPicker();
+});
+function enhanceProductSelect(sel){
+  if(sel.getAttribute('data-enhanced')) return;
+  sel.setAttribute('data-enhanced','1');
+  const wrap = document.createElement('div');
+  wrap.className = 'ps-picker';
+  wrap.style.cssText = sel.style.cssText;
+  if(!wrap.style.flex && !wrap.style.width) wrap.style.width = '100%';
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(sel);
+  sel.style.display = 'none';
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ps-select ps-picker-btn';
+  wrap.appendChild(btn);
+  const pop = document.createElement('div');
+  pop.className = 'ps-picker-pop';
+  pop.style.display = 'none';
+  pop.innerHTML = `<input class="ps-input" placeholder="Type to search…" autocomplete="off" style="width:100%;" /><div class="ps-picker-list"></div>`;
+  wrap.appendChild(pop);
+  const search = pop.querySelector('input');
+  const list = pop.querySelector('.ps-picker-list');
+  let items = []; let active = -1;
+
+  function syncLabel(){
+    const opt = sel.options[sel.selectedIndex];
+    btn.textContent = opt ? opt.text : '—';
+    btn.title = btn.textContent;
+  }
+  function entries(){
+    const out = [];
+    Array.from(sel.children).forEach(ch => {
+      if(ch.tagName==='OPTGROUP') Array.from(ch.children).forEach(o => out.push({value:o.value, text:o.text, group:ch.label}));
+      else if(ch.tagName==='OPTION') out.push({value:ch.value, text:ch.text, group:null});
+    });
+    return out;
+  }
+  function renderList(){
+    const q = search.value.trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/) : [];
+    const matches = entries().filter(e => {
+      if(!tokens.length) return true;
+      if(e.group===null && e.value==='') return false; // hide placeholders while searching
+      const hay = (e.text+' '+(e.group||'')).toLowerCase();
+      return tokens.every(t => hay.includes(t));
+    });
+    let html = ''; let lastGroup;
+    matches.forEach((e,i) => {
+      if(e.group!==null && e.group!==lastGroup) html += `<div class="ps-picker-group">${escapeHtml(e.group)}</div>`;
+      lastGroup = e.group;
+      html += `<div class="ps-picker-item${e.group===null?' top':''}${e.value===sel.value?' selected':''}" data-i="${i}">${escapeHtml(e.text)}</div>`;
+    });
+    list.innerHTML = html || '<div class="ps-picker-empty">No matches</div>';
+    items = matches;
+    active = Math.max(0, matches.findIndex(e => e.value===sel.value));
+    if(tokens.length) active = 0;
+    highlight();
+    list.querySelectorAll('.ps-picker-item').forEach(el => {
+      el.addEventListener('mousedown', (ev) => { ev.preventDefault(); choose(parseInt(el.getAttribute('data-i'),10)); });
+    });
+  }
+  function highlight(){
+    list.querySelectorAll('.ps-picker-item').forEach(el => el.classList.toggle('active', parseInt(el.getAttribute('data-i'),10)===active));
+    const el = list.querySelector('.ps-picker-item.active');
+    if(el) el.scrollIntoView({block:'nearest'});
+  }
+  function choose(i){
+    const e = items[i]; if(!e) return;
+    const changed = sel.value !== e.value;
+    sel.value = e.value;
+    syncLabel();
+    closeOpenPicker();
+    btn.focus();
+    if(changed) sel.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+  function open(){
+    if(openPicker && openPicker.wrap!==wrap) closeOpenPicker();
+    syncLabel();
+    pop.style.display = '';
+    openPicker = {wrap, pop};
+    search.value = '';
+    renderList();
+    search.focus();
+  }
+  btn.addEventListener('click', () => { if(openPicker && openPicker.wrap===wrap) closeOpenPicker(); else open(); });
+  btn.addEventListener('keydown', (ev) => {
+    if(ev.key==='ArrowDown' || ev.key==='Enter' || ev.key===' '){ ev.preventDefault(); open(); }
+  });
+  search.addEventListener('input', renderList);
+  search.addEventListener('keydown', (ev) => {
+    if(ev.key==='ArrowDown'){ ev.preventDefault(); if(items.length){ active = Math.min(items.length-1, active+1); highlight(); } }
+    else if(ev.key==='ArrowUp'){ ev.preventDefault(); if(items.length){ active = Math.max(0, active-1); highlight(); } }
+    else if(ev.key==='Enter'){ ev.preventDefault(); choose(active); }
+    else if(ev.key==='Escape'){ ev.preventDefault(); closeOpenPicker(); btn.focus(); }
+  });
+  sel.addEventListener('change', syncLabel);
+  syncLabel();
+}
+function enhanceProductSelects(rootEl){
+  (rootEl||document).querySelectorAll('select.ps-product-select:not([data-enhanced])').forEach(enhanceProductSelect);
+}
 
 // ---------- rendering: Settings tab ----------
 function exportAllData(){
@@ -11094,6 +11305,13 @@ async function startApp(){
   renderSettings();
   checkFinishNotifications();
   checkMaintenanceNotifications();
+  // Upgrade product dropdowns to the searchable, size-grouped picker -- now
+  // and whenever a tab re-renders (render functions rebuild innerHTML).
+  enhanceProductSelects(document);
+  const psRootEl = document.getElementById('ps-root');
+  if(psRootEl && typeof MutationObserver !== 'undefined'){
+    new MutationObserver(() => enhanceProductSelects(psRootEl)).observe(psRootEl, {childList:true, subtree:true});
+  }
   setInterval(() => {
     checkFinishNotifications(); checkMaintenanceNotifications(); renderStatus();
     // Keep the Log history's inline live-status blocks ticking by updating
