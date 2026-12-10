@@ -9742,10 +9742,14 @@ function wireProductEditor(root, p, isNew){
     renderCatalog(); renderSchedule(); regenerateIfActive();
   });
   document.getElementById('ps-editor-delete').addEventListener('click', () => {
+    // Remember this product's files so they can be removed from storage
+    // too (previously they were left behind, using up storage space).
+    const filePaths = [...Object.values(p.projectFiles||{}), ...(p.batchConfigs||[]).flatMap(c => Object.values(c.projectFiles||{}))].map(filePathFromEntry);
     catalog = catalog.filter(x=>x.id!==p.id);
     priorityOrder = priorityOrder.filter(x=>x!==p.id);
     delete orderQty[p.id];
     saveCatalog(); saveOrder();
+    deleteUnreferencedFiles(filePaths);
     editingProductId = null; editingBatchId = null; editingOverrideId = null;
     renderCatalog(); renderSchedule(); regenerateIfActive();
   });
@@ -9861,8 +9865,10 @@ function wireProductEditor(root, p, isNew){
   root.querySelectorAll('[data-action="remove-batch"]').forEach(btn => {
     btn.addEventListener('click', () => {
       const configId = btn.getAttribute('data-configid');
+      const removedCfg = p.batchConfigs.find(c=>c.id===configId);
       p.batchConfigs = p.batchConfigs.filter(c=>c.id!==configId);
       saveCatalog(); renderCatalog();
+      if(removedCfg) deleteUnreferencedFiles(Object.values(removedCfg.projectFiles||{}).map(filePathFromEntry));
     });
   });
 
@@ -10285,6 +10291,189 @@ let editingNeedsPrintTarget = false; // Settings tab: whether the Needs-to-be-pr
 let editingCostSettings = false; // Settings tab: whether the cost calculator fields are in edit mode
 let editingTouSettings = false; // Settings tab: whether the time-of-use electricity rate fields are in edit mode
 const MONTH_NAMES_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+// ---------- Storage cleanup (Settings tab) ----------
+// Lists every file in the Supabase 'project-files' bucket with its size and
+// sorts it into: in use by an active product, belonging to an archived
+// product, or a leftover nothing references anymore (from products/batches
+// deleted before deletes cleaned up their files). You pick what to delete;
+// nothing is deleted automatically.
+let storageScan = null;        // { files:[{path,size,created}], scannedAt } | null
+let storageScanStatus = 'idle'; // 'idle' | 'loading' | 'error' | 'deleting'
+let storageScanError = '';
+let storageSelected = new Set();
+let storageDeleteArmed = false;
+
+function filePathFromEntry(entry){
+  if(!entry) return null;
+  if(entry.path) return entry.path;
+  // Very old entries only stored the public URL.
+  const m = String(entry.url||'').match(/\/project-files\/([^?]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+// path -> { productId, archived } for every file a product (or one of its batches) points to.
+function storageReferences(){
+  const refs = new Map();
+  catalog.forEach(p => {
+    const add = entry => { const path = filePathFromEntry(entry); if(path) refs.set(path, { productId: p.id, archived: !!p.archived }); };
+    Object.values(p.projectFiles||{}).forEach(add);
+    (p.batchConfigs||[]).forEach(cfg => Object.values(cfg.projectFiles||{}).forEach(add));
+  });
+  return refs;
+}
+function fmtBytes(n){
+  if(!(n>0)) return '0 MB';
+  if(n >= 1024*1024*1024) return (n/1024/1024/1024).toFixed(2)+' GB';
+  if(n >= 1024*1024) return (n/1024/1024).toFixed(1)+' MB';
+  return Math.max(1, Math.round(n/1024))+' KB';
+}
+async function scanStorage(){
+  if(!sb) return;
+  storageScanStatus = 'loading'; storageScanError = ''; storageDeleteArmed = false;
+  renderSettings();
+  try {
+    const files = [];
+    for(let offset = 0; offset < 100000; offset += 1000){
+      const { data, error } = await sb.storage.from('project-files').list('', { limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } });
+      if(error) throw error;
+      (data||[]).forEach(o => { if(o.id || (o.metadata && o.metadata.size!=null)) files.push({ path: o.name, size: Number(o.metadata && o.metadata.size) || 0, created: o.created_at || null }); });
+      if(!data || data.length < 1000) break;
+    }
+    storageScan = { files, scannedAt: new Date().toISOString() };
+    // Pre-select leftovers -- they're safe to delete. Archived-product files stay unticked.
+    const refs = storageReferences();
+    storageSelected = new Set(files.filter(f => !refs.has(f.path)).map(f => f.path));
+    storageScanStatus = 'idle';
+  } catch(err){
+    storageScanStatus = 'error';
+    storageScanError = (err && err.message) || String(err);
+  }
+  renderSettings();
+}
+async function deleteSelectedStorage(){
+  const paths = Array.from(storageSelected);
+  if(paths.length===0) return;
+  storageScanStatus = 'deleting'; storageDeleteArmed = false;
+  renderSettings();
+  try {
+    for(let i=0; i<paths.length; i+=100){
+      const { error } = await sb.storage.from('project-files').remove(paths.slice(i, i+100));
+      if(error) throw error;
+    }
+    // Drop references to deleted files so archived products don't point at missing files.
+    const gone = new Set(paths);
+    let changed = false;
+    const prune = obj => { if(!obj) return; Object.keys(obj).forEach(k => { if(gone.has(filePathFromEntry(obj[k]))){ delete obj[k]; changed = true; } }); };
+    catalog.forEach(p => { prune(p.projectFiles); (p.batchConfigs||[]).forEach(cfg => prune(cfg.projectFiles)); });
+    if(changed) saveCatalog();
+    storageScan.files = storageScan.files.filter(f => !gone.has(f.path));
+    storageSelected = new Set();
+    storageScanStatus = 'idle';
+  } catch(err){
+    storageScanStatus = 'error';
+    storageScanError = 'Delete failed: ' + ((err && err.message) || String(err));
+  }
+  renderSettings();
+  if(document.getElementById('ps-tab-catalog')) renderCatalog();
+}
+// Deletes stored files that no remaining product or batch references.
+// Used when a product or batch is deleted, so its files don't linger.
+async function deleteUnreferencedFiles(paths){
+  if(!window.deleteProjectFile) return;
+  const refs = storageReferences();
+  for(const path of paths){
+    if(!path || refs.has(path)) continue;
+    try { await window.deleteProjectFile(path); } catch(e){ console.error('file cleanup failed', path, e); }
+  }
+}
+
+function renderStorageCleanupPanel(){
+  if(!sb) return '';
+  const head = `<div class="ps-panel-title"><span class="dot"></span>Storage cleanup</div>
+    <div class="ps-hint" style="margin-bottom:12px;">Product files (G-code, 3MF, etc.) live in Supabase Storage, which is limited to 1 GB on the free plan. Scan to see every stored file and its size. Files nothing uses anymore are pre-selected; files belonging to archived products are listed so you can choose. Nothing is deleted until you confirm.</div>`;
+  if(storageScanStatus==='loading') return `<div class="ps-panel">${head}<div class="ps-hint">Scanning storage…</div></div>`;
+  if(storageScanStatus==='deleting') return `<div class="ps-panel">${head}<div class="ps-hint">Deleting ${storageSelected.size} file${storageSelected.size!==1?'s':''}…</div></div>`;
+  const errHtml = storageScanStatus==='error' ? `<div class="ps-warnbox" style="margin-bottom:12px;">Couldn't read storage: ${escapeHtml(storageScanError)}. If this says something about permissions or policies, send me a screenshot — it's likely a one-time Supabase setting.</div>` : '';
+  if(!storageScan){
+    return `<div class="ps-panel">${head}${errHtml}<button class="ps-btn primary" id="ps-storage-scan">Scan storage</button></div>`;
+  }
+  const refs = storageReferences();
+  const productName = id => { const p = catalog.find(x=>x.id===id); return p ? p.name : '(deleted product)'; };
+  const leftovers = [], archived = [], inUse = [];
+  storageScan.files.forEach(f => {
+    const r = refs.get(f.path);
+    if(!r) leftovers.push(f); else if(r.archived) archived.push({...f, productId: r.productId}); else inUse.push(f);
+  });
+  const sum = list => list.reduce((s,f)=>s+f.size,0);
+  const total = sum(storageScan.files);
+  const selectedBytes = storageScan.files.filter(f => storageSelected.has(f.path)).reduce((s,f)=>s+f.size,0);
+  const row = (f, label) => `
+    <tr data-path="${escapeHtml(f.path)}">
+      <td style="width:28px;"><input type="checkbox" data-action="storage-check" ${storageSelected.has(f.path)?'checked':''} /></td>
+      <td style="font-size:12.5px;">${label}<div class="ps-hint mono" style="font-size:11px;word-break:break-all;">${escapeHtml(projectFileDisplayName(f.path))}</div></td>
+      <td class="mono ps-hint" style="white-space:nowrap;text-align:right;">${fmtBytes(f.size)}</td>
+    </tr>`;
+  const section = (title, hint, list, labelFn, groupKey) => list.length===0 ? '' : `
+    <div class="ps-row" style="justify-content:space-between;align-items:center;margin:16px 0 6px;gap:8px;flex-wrap:wrap;">
+      <b style="font-size:13px;">${title} <span class="ps-hint" style="font-weight:400;">— ${list.length} file${list.length!==1?'s':''}, ${fmtBytes(sum(list))}</span></b>
+      <span class="ps-row" style="gap:6px;">
+        <button class="ps-btn ghost small" data-action="storage-select-group" data-group="${groupKey}" data-on="1">Select all</button>
+        <button class="ps-btn ghost small" data-action="storage-select-group" data-group="${groupKey}" data-on="0">Select none</button>
+      </span>
+    </div>
+    <div class="ps-hint" style="margin-bottom:6px;">${hint}</div>
+    <div style="max-height:320px;overflow-y:auto;border-top:1px solid var(--line);">
+      <table class="ps-table"><tbody>${list.slice().sort((a,b)=>b.size-a.size).map(f => row(f, labelFn(f))).join('')}</tbody></table>
+    </div>`;
+  return `
+    <div class="ps-panel">
+      ${head}${errHtml}
+      <div class="ps-row" style="gap:18px;flex-wrap:wrap;margin-bottom:6px;">
+        <span><b>${fmtBytes(total)}</b> <span class="ps-hint">in ${storageScan.files.length} files</span></span>
+        <span class="ps-hint">In use: <b style="color:var(--text);">${fmtBytes(sum(inUse))}</b></span>
+        <span class="ps-hint">Archived products: <b style="color:var(--text);">${fmtBytes(sum(archived))}</b></span>
+        <span class="ps-hint">Leftovers: <b style="color:var(--text);">${fmtBytes(sum(leftovers))}</b></span>
+      </div>
+      ${section('Leftovers', 'Not used by any product or batch — usually from products or batches that were deleted. Safe to delete.', leftovers, f => '<span class="ps-hint">not used by anything</span>', 'leftover')}
+      ${section('Archived products', 'Still attached to an archived product. Deleting removes the file from that product; you would need to re-upload it if you ever restore the product.', archived, f => escapeHtml(productName(f.productId)), 'archived')}
+      ${leftovers.length===0 && archived.length===0 ? '<div class="ps-hint" style="margin-top:10px;color:var(--ok);">✓ Nothing to clean up — every stored file belongs to an active product.</div>' : ''}
+      <div class="ps-row" style="gap:8px;margin-top:14px;align-items:center;flex-wrap:wrap;">
+        <button class="ps-btn${storageDeleteArmed?' primary':''}" id="ps-storage-delete" ${storageSelected.size===0?'disabled':''}>${storageDeleteArmed ? `Confirm — permanently delete ${storageSelected.size} file${storageSelected.size!==1?'s':''} (${fmtBytes(selectedBytes)})` : `Delete selected (${storageSelected.size} · ${fmtBytes(selectedBytes)})`}</button>
+        ${storageDeleteArmed ? '<button class="ps-btn ghost" id="ps-storage-delete-cancel">Cancel</button>' : ''}
+        <span style="flex:1;"></span>
+        <button class="ps-btn ghost small" id="ps-storage-scan">Rescan</button>
+      </div>
+      <div class="ps-hint" style="margin-top:8px;">Supabase's usage page may take a while to catch up after deleting — use Rescan here for the live total.</div>
+    </div>`;
+}
+function wireStorageCleanupPanel(root){
+  const scanBtn = document.getElementById('ps-storage-scan');
+  if(scanBtn) scanBtn.addEventListener('click', scanStorage);
+  if(!storageScan) return;
+  const refs = storageReferences();
+  const groupOf = path => { const r = refs.get(path); return !r ? 'leftover' : r.archived ? 'archived' : 'inuse'; };
+  root.querySelectorAll('[data-action="storage-check"]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const path = cb.closest('tr').getAttribute('data-path');
+      if(cb.checked) storageSelected.add(path); else storageSelected.delete(path);
+      storageDeleteArmed = false; renderSettings();
+    });
+  });
+  root.querySelectorAll('[data-action="storage-select-group"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const group = btn.getAttribute('data-group'), on = btn.getAttribute('data-on')==='1';
+      storageScan.files.filter(f => groupOf(f.path)===group).forEach(f => { if(on) storageSelected.add(f.path); else storageSelected.delete(f.path); });
+      storageDeleteArmed = false; renderSettings();
+    });
+  });
+  const delBtn = document.getElementById('ps-storage-delete');
+  if(delBtn) delBtn.addEventListener('click', () => {
+    if(!storageDeleteArmed){ storageDeleteArmed = true; renderSettings(); return; }
+    deleteSelectedStorage();
+  });
+  const cancelBtn = document.getElementById('ps-storage-delete-cancel');
+  if(cancelBtn) cancelBtn.addEventListener('click', () => { storageDeleteArmed = false; renderSettings(); });
+}
+
 function renderSettings(){
   const root = document.getElementById('ps-tab-settings');
   const dayChecks = [1,2,3,4,5,6,0].map(d => `
@@ -10298,7 +10487,7 @@ function renderSettings(){
     ? `Actually used: $${(getFilamentCostPerGram()*1000).toFixed(2)}/kg, blended from ${costedSpoolCount} costed spool${costedSpoolCount!==1?'s':''} on the Filament tab.`
     : `No spool costs recorded yet on the Filament tab — this default is what's driving the Catalog cost estimates for now.`;
 
-  root.innerHTML = `
+  root.innerHTML = renderStorageCleanupPanel() + `
     <div class="ps-panel">
       <div class="ps-panel-title"><span class="dot"></span>Work Window</div>
       <div class="ps-field">
@@ -10701,6 +10890,7 @@ function renderSettings(){
       renderSettings();
     });
   }
+  wireStorageCleanupPanel(root);
 }
 
 // ---------- rendering: Schedule tab ----------
