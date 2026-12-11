@@ -10451,27 +10451,55 @@ function wireStorageCleanupPanel(root){
   if(!storageScan) return;
   const refs = storageReferences();
   const groupOf = path => { const r = refs.get(path); return !r ? 'leftover' : r.archived ? 'archived' : 'inuse'; };
+  // Ticking boxes updates the selection and the Delete button in place --
+  // no re-render, so the list keeps its scroll position.
+  const delBtnEl = document.getElementById('ps-storage-delete');
+  function refreshDeleteButton(){
+    storageDeleteArmed = false;
+    const cancel = document.getElementById('ps-storage-delete-cancel');
+    if(cancel) cancel.remove();
+    if(!delBtnEl) return;
+    const bytes = storageScan.files.filter(f => storageSelected.has(f.path)).reduce((s,f)=>s+f.size,0);
+    delBtnEl.classList.remove('primary');
+    delBtnEl.disabled = storageSelected.size===0;
+    delBtnEl.textContent = `Delete selected (${storageSelected.size} · ${fmtBytes(bytes)})`;
+  }
   root.querySelectorAll('[data-action="storage-check"]').forEach(cb => {
     cb.addEventListener('change', () => {
       const path = cb.closest('tr').getAttribute('data-path');
       if(cb.checked) storageSelected.add(path); else storageSelected.delete(path);
-      storageDeleteArmed = false; renderSettings();
+      refreshDeleteButton();
     });
   });
   root.querySelectorAll('[data-action="storage-select-group"]').forEach(btn => {
     btn.addEventListener('click', () => {
       const group = btn.getAttribute('data-group'), on = btn.getAttribute('data-on')==='1';
       storageScan.files.filter(f => groupOf(f.path)===group).forEach(f => { if(on) storageSelected.add(f.path); else storageSelected.delete(f.path); });
-      storageDeleteArmed = false; renderSettings();
+      root.querySelectorAll('[data-action="storage-check"]').forEach(cb => {
+        cb.checked = storageSelected.has(cb.closest('tr').getAttribute('data-path'));
+      });
+      refreshDeleteButton();
     });
   });
-  const delBtn = document.getElementById('ps-storage-delete');
-  if(delBtn) delBtn.addEventListener('click', () => {
-    if(!storageDeleteArmed){ storageDeleteArmed = true; renderSettings(); return; }
+  if(delBtnEl) delBtnEl.addEventListener('click', () => {
+    if(!storageDeleteArmed){
+      // Arm in place (orange confirm + Cancel), again without re-rendering.
+      storageDeleteArmed = true;
+      const bytes = storageScan.files.filter(f => storageSelected.has(f.path)).reduce((s,f)=>s+f.size,0);
+      delBtnEl.classList.add('primary');
+      delBtnEl.textContent = `Confirm — permanently delete ${storageSelected.size} file${storageSelected.size!==1?'s':''} (${fmtBytes(bytes)})`;
+      if(!document.getElementById('ps-storage-delete-cancel')){
+        const c = document.createElement('button');
+        c.className = 'ps-btn ghost'; c.id = 'ps-storage-delete-cancel'; c.textContent = 'Cancel';
+        c.addEventListener('click', refreshDeleteButton);
+        delBtnEl.insertAdjacentElement('afterend', c);
+      }
+      return;
+    }
     deleteSelectedStorage();
   });
   const cancelBtn = document.getElementById('ps-storage-delete-cancel');
-  if(cancelBtn) cancelBtn.addEventListener('click', () => { storageDeleteArmed = false; renderSettings(); });
+  if(cancelBtn) cancelBtn.addEventListener('click', refreshDeleteButton);
 }
 
 function renderSettings(){
