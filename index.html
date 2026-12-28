@@ -2896,6 +2896,29 @@ function deletePartHistoryEntry(partDefId, entryId){
 }
 
 
+// Live Shopify stock for a job line, so jobs show what's on hand without
+// a trip to the Inventory tab. Same numbers the Inventory Report and
+// "Needs to be printed" use: Shopify stock, plus units printed but not yet
+// added to Shopify (the +N*), and runway at current sales velocity.
+function jobItemStockInfo(productId, jobQty){
+  const sync = shopifySync[productId];
+  if(!sync) return null;
+  const stock = Number(sync.current_stock);
+  const velocity = Number(sync.velocity_per_day);
+  const pending = productProducedPending(productId);
+  const runway = velocity > 0 ? stock / velocity : null;
+  const runwayAfter = velocity > 0 ? (stock + pending + (jobQty||0)) / velocity : null;
+  return { stock, velocity, pending, runway, runwayAfter };
+}
+function fmtRunwayDays(d){ return d===null ? '—' : Math.round(d)+'d'; }
+function jobItemStockCells(productId, jobQty){
+  const info = jobItemStockInfo(productId, jobQty);
+  if(!info) return `<td class="mono ps-hint" title="Not synced with Shopify">—</td><td class="mono ps-hint">—</td>`;
+  const low = info.runway !== null && info.runway <= 14;
+  return `<td class="mono" title="Current Shopify stock${info.pending>0 ? ` — plus ${info.pending} printed but not yet in Shopify` : ''}">${info.stock}${info.pending>0 ? `<span class="ps-hint"> +${info.pending}*</span>` : ''}</td>
+        <td class="mono" style="${low?'color:var(--danger);':''}" title="${info.velocity.toFixed(2)}/day sales velocity${info.runwayAfter!==null ? ` · about ${Math.round(info.runwayAfter)} days of stock once this job is printed` : ''}">${fmtRunwayDays(info.runway)}${info.runwayAfter!==null ? `<span class="ps-hint"> → ${fmtRunwayDays(info.runwayAfter)}</span>` : ''}</td>`;
+}
+
 function renderJobItemRows(job, editable){
   if(!editable){
     const remaining = [];
@@ -2913,7 +2936,7 @@ function renderJobItemRows(job, editable){
           ? `${item.qty}× <button class="ps-btn ghost small" data-action="edit-job-item-target" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 6px;font-size:10px;" title="Edit target quantity">✎</button>`
           : `${item.qty}×`);
       const hitTarget = item.qty > 0 && loggedForItem >= item.qty;
-      const row = `<div class="ps-draggable-row" draggable="true" data-itemid="${item.id}" style="display:flex;align-items:baseline;gap:6px;"><span class="ps-drag-handle" style="cursor:grab;" title="Drag to reorder">⠿</span><span>${qtyDisplay} <b>${escapeHtml(p.name)}</b> <span class="ps-hint">— ${loggedForItem} of ${item.qty} logged</span>${hitTarget ? `<span style="color:var(--ok);margin-left:6px;" title="Target reached">✓</span>` : ''}</span></div>`;
+      const row = `<div class="ps-draggable-row" draggable="true" data-itemid="${item.id}" style="display:flex;align-items:baseline;gap:6px;"><span class="ps-drag-handle" style="cursor:grab;" title="Drag to reorder">⠿</span><span>${qtyDisplay} <b>${escapeHtml(p.name)}</b> <span class="ps-hint">— ${loggedForItem} of ${item.qty} logged${(() => { const i = jobItemStockInfo(item.id, Math.max(0, item.qty - loggedForItem)); return i ? ` · <span title="Current Shopify stock${i.pending>0?` (+${i.pending} printed, not yet in Shopify)`:''} and runway at ${i.velocity.toFixed(2)}/day">${i.stock}${i.pending>0?`+${i.pending}`:''} in stock, ${fmtRunwayDays(i.runway)}</span>` : ''; })()}</span>${hitTarget ? `<span style="color:var(--ok);margin-left:6px;" title="Target reached">✓</span>` : ''}</span></div>`;
       (hitTarget ? completed : remaining).push(row);
     });
     const remainingBlock = remaining.length>0 ? `
@@ -2937,6 +2960,7 @@ function renderJobItemRows(job, editable){
       <tr data-jobid="${job.id}" data-itemid="${item.id}" draggable="true" class="ps-draggable-row">
         <td class="ps-drag-handle" style="cursor:grab;" title="Drag to reorder">⠿</td>
         <td>${renderTag(p.type)} &nbsp;${escapeHtml(p.name)}</td>
+        ${jobItemStockCells(p.id, item.qty)}
         <td>${qtyCell}</td>
         <td><button class="ps-btn ghost small" data-action="job-item-remove">✕</button></td>
       </tr>`;
@@ -3099,7 +3123,7 @@ function renderJobs(){
         ${job.items.length===0 ? '<div class="ps-empty">No items yet.</div>' : `
         <div style="overflow-x:auto;">
         <table class="ps-table">
-          <thead><tr><th style="width:60px">Order</th><th>Product</th><th style="width:70px">Qty</th><th style="width:36px"></th></tr></thead>
+          <thead><tr><th style="width:60px">Order</th><th>Product</th><th style="width:80px" title="Current Shopify stock (+ printed but not yet in Shopify)">In stock</th><th style="width:110px" title="Days of stock now → after this job is printed">Runway</th><th style="width:70px">Qty</th><th style="width:36px"></th></tr></thead>
           <tbody>${renderJobItemRows(job, true)}</tbody>
         </table>
         </div>
