@@ -9181,7 +9181,7 @@ function renderInventory(){
           <option value="no-startdate" ${inventoryReportFilter.show==='no-startdate'?'selected':''}>Missing start date</option>
         </select>
         <label class="ps-hint" style="display:flex;align-items:center;gap:6px;">Runway ≤
-          <input class="ps-input" type="number" min="0" id="ps-inventory-report-runway-max" placeholder="days" value="${escapeHtml(inventoryReportFilter.runwayMax)}" style="max-width:80px;" />
+          <input class="ps-input" type="text" inputmode="numeric" id="ps-inventory-report-runway-max" placeholder="days" value="${escapeHtml(inventoryReportFilter.runwayMax)}" style="max-width:80px;" />
         </label>
         ${(inventoryReportFilter.search || inventoryReportFilter.show!=='all' || inventoryReportFilter.runwayMax) ? `<button class="ps-btn ghost small" id="ps-inventory-report-clear">Clear filters</button>` : ''}
       </div>
@@ -9196,17 +9196,33 @@ function renderInventory(){
     </div>
   `;
 
+  // Typing filters by re-rendering the whole tab, which replaces this box --
+  // so put the cursor straight back where it was, or every keystroke after
+  // the first would land nowhere.
+  const rerenderKeepingFocus = (id) => {
+    const el = document.getElementById(id);
+    let start = null, end = null;
+    try { start = el.selectionStart; end = el.selectionEnd; } catch(err){}
+    renderInventory();
+    const again = document.getElementById(id);
+    if(!again) return;
+    again.focus({preventScroll:true});
+    try { if(start!=null) again.setSelectionRange(start, end); } catch(err){}
+  };
   document.getElementById('ps-inventory-report-search').addEventListener('input', (e) => {
     inventoryReportFilter.search = e.target.value;
-    renderInventory();
+    rerenderKeepingFocus('ps-inventory-report-search');
   });
   document.getElementById('ps-inventory-report-show').addEventListener('change', (e) => {
     inventoryReportFilter.show = e.target.value;
     renderInventory();
   });
   document.getElementById('ps-inventory-report-runway-max').addEventListener('input', (e) => {
-    inventoryReportFilter.runwayMax = e.target.value;
-    renderInventory();
+    // Text box (not type=number) so the cursor can be restored after the re-render; keep it to digits and one dot.
+    const cleaned = e.target.value.replace(/[^0-9.]/g,'').replace(/(\..*)\./g,'$1');
+    if(cleaned !== e.target.value) e.target.value = cleaned;
+    inventoryReportFilter.runwayMax = cleaned;
+    rerenderKeepingFocus('ps-inventory-report-runway-max');
   });
   const clearBtn = document.getElementById('ps-inventory-report-clear');
   if(clearBtn){
