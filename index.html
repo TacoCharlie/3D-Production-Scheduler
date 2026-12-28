@@ -7336,6 +7336,15 @@ let editingProductId = null; // null = browsing list; '_new' = add-product form;
 let expandedBatchPreview = new Set(); // catalog list only: which products show their read-only batch sub-rows
 let expandedCostBreakdown = new Set(); // catalog list only: which products show their cost breakdown sub-row
 let showArchivedProducts = false; // Catalog tab: whether the Archived Products panel is expanded
+let catalogSearch = ''; // Catalog tab search box (not saved -- clears on reload)
+// Does product p match every word typed (name, type, or size), in any order?
+function productMatchesSearch(p, query){
+  const tokens = String(query||'').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if(tokens.length===0) return true;
+  const typeObj = types.find(t=>t.id===p.type);
+  const hay = `${p.name} ${typeObj ? typeObj.name : ''} ${productSize(p)}`.toLowerCase();
+  return tokens.every(t => hay.includes(t));
+}
 // Catalog tab: which type / type+size groups are collapsed (keys like "t:vase", "t:vase|s:2in"). Remembered in this browser.
 let collapsedCatalogSizes = (() => { try { return new Set(JSON.parse(localStorage.getItem('ps-catalog-collapsed-groups')||'[]')); } catch(e){ return new Set(); } })();
 function saveCollapsedCatalogSizes(){ try { localStorage.setItem('ps-catalog-collapsed-groups', JSON.stringify(Array.from(collapsedCatalogSizes))); } catch(e){} }
@@ -8537,18 +8546,22 @@ function renderCatalogList(root){
       <tr class="ps-size-group-row${sub?' sub':''}" data-action="toggle-catalog-size" data-size="${escapeHtml(key)}">
         <td colspan="9">${collapsed?'▸':'▾'} ${escapeHtml(label)} <span class="ps-hint" style="font-weight:400;">(${count})</span></td>
       </tr>`;
-  const productRows = groupProductsByTypeAndSize(activeCatalog).map(tg => {
-    const tCollapsed = collapsedCatalogSizes.has(tg.key);
+  // While searching, show only matches and open every group that has one
+  // (collapsed state is ignored, not changed).
+  const searching = catalogSearch.trim() !== '';
+  const shownActive = searching ? activeCatalog.filter(p => productMatchesSearch(p, catalogSearch)) : activeCatalog;
+  const productRows = groupProductsByTypeAndSize(shownActive).map(tg => {
+    const tCollapsed = !searching && collapsedCatalogSizes.has(tg.key);
     let html = groupRow(tg.key, tg.label, tg.products.length, tCollapsed, false);
     if(tCollapsed) return html;
     if(!tg.sizes) return html + tg.products.map(productRowHtml).join('');
     return html + tg.sizes.map(sg => {
-      const sCollapsed = collapsedCatalogSizes.has(sg.key);
+      const sCollapsed = !searching && collapsedCatalogSizes.has(sg.key);
       return groupRow(sg.key, sg.label, sg.products.length, sCollapsed, true) + (sCollapsed ? '' : sg.products.map(productRowHtml).join(''));
     }).join('');
   }).join('');
 
-  const archivedRows = archivedCatalog.map(p => `
+  const archivedRows = archivedCatalog.filter(p => productMatchesSearch(p, catalogSearch)).map(p => `
     <div class="ps-row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line);gap:8px;flex-wrap:wrap;">
       <span>${renderTag(p.type)} &nbsp;${escapeHtml(p.name)}${p.weightG>0?` <span class="ps-hint">— ${p.weightG}g</span>`:''}</span>
       <span class="ps-row" style="gap:6px;">
@@ -8581,9 +8594,14 @@ function renderCatalogList(root){
         ${sb ? `<button class="ps-btn" id="ps-shopify-sync-btn">Sync Shopify now</button>` : ''}
         ${sb ? `<span class="ps-hint" id="ps-shopify-sync-status">${shopifySyncStatusHint()}</span>` : ''}
         <span style="flex:1;"></span>
-        ${activeCatalog.length>0 ? `<button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="1">Expand all</button><button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="0">Collapse all</button>` : ''}
+        ${activeCatalog.length>0 && !searching ? `<button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="1">Expand all</button><button class="ps-btn ghost small" data-action="catalog-sizes-all" data-open="0">Collapse all</button>` : ''}
       </div>
-      ${activeCatalog.length===0 ? `<div class="ps-empty">${catalog.length===0 ? 'No products yet.' : 'No active products — everything is archived below.'}</div>` : `
+      ${catalog.length>0 ? `
+      <div class="ps-row" style="gap:8px;margin-bottom:12px;align-items:center;flex-wrap:wrap;">
+        <input class="ps-input" id="ps-catalog-search" placeholder="Search products — name, type, or size…" autocomplete="off" value="${escapeHtml(catalogSearch)}" style="flex:1;min-width:220px;max-width:420px;" />
+        ${searching ? `<span class="ps-hint">${shownActive.length} match${shownActive.length!==1?'es':''}</span><button class="ps-btn ghost small" id="ps-catalog-search-clear">Clear</button>` : ''}
+      </div>` : ''}
+      ${activeCatalog.length===0 ? `<div class="ps-empty">${catalog.length===0 ? 'No products yet.' : 'No active products — everything is archived below.'}</div>` : searching && shownActive.length===0 ? `<div class="ps-empty">No active products match "${escapeHtml(catalogSearch.trim())}".</div>` : `
       <div style="overflow-x:auto;">
       <table class="ps-table">
         <thead><tr><th style="width:60px"></th><th>Product</th><th style="width:90px">Print time</th><th style="width:80px">Weight</th><th style="width:80px">Cost (avg)</th><th style="width:80px">Cost (now)</th><th style="width:80px">Files</th><th style="width:80px">Batches</th><th style="width:140px"></th></tr></thead>
@@ -8606,6 +8624,24 @@ function renderCatalogList(root){
     ` : ''}
   `;
 
+  // Search re-draws only this list (not the other tabs renderCatalog() also
+  // refreshes) and puts the cursor straight back in the box.
+  const catalogSearchEl = document.getElementById('ps-catalog-search');
+  if(catalogSearchEl){
+    const rerenderSearch = () => {
+      let start = null, end = null;
+      try { start = catalogSearchEl.selectionStart; end = catalogSearchEl.selectionEnd; } catch(err){}
+      renderCatalogList(root);
+      const again = document.getElementById('ps-catalog-search');
+      if(again){ again.focus({preventScroll:true}); try { if(start!=null) again.setSelectionRange(start, end); } catch(err){} }
+    };
+    catalogSearchEl.addEventListener('input', () => { catalogSearch = catalogSearchEl.value; rerenderSearch(); });
+    catalogSearchEl.addEventListener('keydown', (ev) => {
+      if(ev.key==='Escape' && catalogSearch){ catalogSearch = ''; catalogSearchEl.value = ''; rerenderSearch(); }
+    });
+  }
+  const catalogSearchClear = document.getElementById('ps-catalog-search-clear');
+  if(catalogSearchClear) catalogSearchClear.addEventListener('click', () => { catalogSearch = ''; renderCatalogList(root); });
   document.getElementById('ps-add-product-btn').addEventListener('click', () => {
     editingProductId = '_new';
     renderCatalog();
