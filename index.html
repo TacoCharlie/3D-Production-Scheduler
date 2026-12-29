@@ -7506,6 +7506,8 @@ function renderFilament(){
 
 // ---------- rendering: Catalog tab ----------
 let typeErrorMsg = '';
+// Catalog tab's Product Types panel open/closed, remembered per browser.
+let typesPanelOpen = (() => { try { return localStorage.getItem('ps-types-open') !== '0'; } catch(e){ return true; } })();
 let editingTypeId = null; // which product type row is in edit mode
 let editingProductId = null; // null = browsing list; '_new' = add-product form; a real id = editing that product
 let expandedBatchPreview = new Set(); // catalog list only: which products show their read-only batch sub-rows
@@ -8791,11 +8793,17 @@ function renderCatalogList(root){
       <div id="ps-gcode-result" style="margin-top:12px;"></div>
     </div>
     <div class="ps-panel">
-      <div class="ps-panel-title"><span class="dot"></span>Product Types</div>
+      <div class="ps-panel-title" data-action="types-toggle" style="cursor:pointer;${typesPanelOpen?'':'margin-bottom:0;'}">
+        <span class="dot"></span>Product Types
+        <span style="text-transform:none;letter-spacing:0;font-weight:400;color:var(--muted);">(${types.length})</span>
+        <span style="flex:1;"></span>
+        <button class="ps-btn ghost small" style="text-transform:none;letter-spacing:0;">${typesPanelOpen?'Hide ▴':'Show ▾'}</button>
+      </div>
+      ${typesPanelOpen ? `
       <div id="ps-types-list">${typeRows}</div>
       <div style="margin-top:10px;">
         <button class="ps-btn" id="ps-add-type">+ Add type</button>
-      </div>
+      </div>` : ''}
       ${typeErrorMsg ? `<div class="ps-warnbox" style="margin-top:10px;">${escapeHtml(typeErrorMsg)}</div>` : ''}
     </div>
     <div class="ps-panel">
@@ -8979,7 +8987,13 @@ function renderCatalogList(root){
     });
   });
 
-  document.getElementById('ps-add-type').addEventListener('click', () => {
+  const typesToggle = root.querySelector('[data-action="types-toggle"]');
+  if(typesToggle) typesToggle.addEventListener('click', () => {
+    typesPanelOpen = !typesPanelOpen;
+    try { localStorage.setItem('ps-types-open', typesPanelOpen ? '1' : '0'); } catch(e){}
+    renderCatalog();
+  });
+  if(document.getElementById('ps-add-type')) document.getElementById('ps-add-type').addEventListener('click', () => {
     const newId = uid('type');
     types.push({id: newId, name:'New type', color:'#9a9184'});
     typeErrorMsg='';
