@@ -2685,6 +2685,20 @@ function findActiveJobForProduct(productId){
 // logged prints belonged to which job based on when they happened, and that
 // guess kept being wrong against real, messy production timelines. This
 // can't be wrong because nothing is being inferred.
+// Units printed past each line's target on a job (e.g. 12 logged against
+// a target of 10 -> 2). These don't count toward the job's "N of M done"
+// -- that's capped per line -- but are worth showing so the total doesn't
+// look like a miscount.
+function jobExtraPrinted(job){
+  let extra = 0;
+  job.items.forEach(item => {
+    const logged = productionLog
+      .filter(e => e.jobId===job.id && e.productId===item.id && !e.isTest && !e.failed && e.actualEnd)
+      .reduce((s,e) => s + (e.unitsCompleted||1), 0);
+    extra += Math.max(0, logged - item.qty);
+  });
+  return extra;
+}
 function jobProgress(job){
   const {totalUnits} = jobTotals(job);
   const done = Math.max(0, job.manualDone||0);
@@ -3192,6 +3206,7 @@ function renderJobs(){
     const trueDone = computeJobCreditPlan(job).total;
     const isDrifted = trueDone !== done;
     const isCollapsed = collapsedActiveJobs.has(job.id);
+    const jobExtra = jobExtraPrinted(job);
     return `
       <div class="ps-printer-card ps-draggable-job" data-jobid="${job.id}" draggable="true">
         <div class="ps-printer-top">
@@ -3200,7 +3215,7 @@ function renderJobs(){
           ${editingJobNameId===job.id
             ? `<input class="ps-input ps-name" data-action="job-rename" value="${escapeHtml(job.name)}" style="flex:1.4;font-weight:700;" autofocus /> <button class="ps-btn ghost small" data-action="save-job-name">✓</button> <button class="ps-btn ghost small" data-action="cancel-job-name">✕</button>`
             : `<b style="flex:1.4;">${escapeHtml(job.name)}</b> <button class="ps-btn ghost small" data-action="edit-job-name">✎</button>`}
-          <span class="ps-hint mono">${t.totalUnits} unit${t.totalUnits!==1?'s':''} · ${fmtDuration(t.totalMin)}${t.totalWeight>0?' · '+t.totalWeight+'g':''}${isCollapsed?` · ${done} of ${totalUnits} done (${pct.toFixed(0)}%)`:''}</span>
+          <span class="ps-hint mono">${t.totalUnits} unit${t.totalUnits!==1?'s':''} · ${fmtDuration(t.totalMin)}${t.totalWeight>0?' · '+t.totalWeight+'g':''}${isCollapsed?` · ${done} of ${totalUnits} done (${pct.toFixed(0)}%)${jobExtra>0?` +${jobExtra} extra`:''}`:''}</span>
           <button class="ps-btn small" data-action="job-done">Mark Done</button>
           <button class="ps-btn ghost small" data-action="job-duplicate" title="Copy this product list into a brand new queued job, starting with zero progress">Duplicate</button>
           <button class="ps-btn ghost small" data-action="job-delete">✕</button>
@@ -3217,7 +3232,7 @@ function renderJobs(){
         </div>
         ` : `
         <div class="ps-row" style="margin-bottom:8px;gap:6px;">
-          <span class="ps-hint">${done} of ${totalUnits} unit${totalUnits!==1?'s':''} done (${pct.toFixed(0)}%)</span>
+          <span class="ps-hint">${done} of ${totalUnits} unit${totalUnits!==1?'s':''} done (${pct.toFixed(0)}%)${jobExtra>0 ? ` <span title="Printed beyond a line's target — counts toward stock, not toward this job's total" style="cursor:help;">+${jobExtra} extra printed</span>` : ''}</span>
           <button class="ps-btn ghost small" data-action="job-edit-start">Edit</button>
           <button class="ps-btn ${isDrifted?'':'ghost'} small" data-action="job-recalculate" title="Recompute this from your actual logged prints — fixes progress inflated by overproducing a line item past its target">Recalculate</button>
         </div>
