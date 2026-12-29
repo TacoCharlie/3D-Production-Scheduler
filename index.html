@@ -4820,6 +4820,65 @@ let logFormSelection = { printerId: null, productId: null, jobId: null, batchId:
 // default — a plain single Job dropdown is what's rendered unless this is
 // explicitly turned on for a batch with more than one unit. logSplitRows is
 // [{jobId, qty}]; only used while logSplitEnabled is true.
+// "Print again": re-log the same thing on the same printer, starting now.
+// Fills the Log a Print form from the entry and submits it through the
+// normal path. The usual checks (low spool, printer already busy, job
+// target reached) are asked up front in one confirm box -- the form's own
+// inline warnings would get wiped by the background refresh that follows
+// marking the previous print finished. Cancel leaves the form filled in.
+let logFormSkipChecksOnce = false;
+function printAgain(entryId){
+  const e = productionLog.find(x=>x.id===entryId);
+  if(!e) return;
+  const printer = printers.find(p=>p.id===e.printerId);
+  if(!printer || printer.retired){ alert("That printer isn't available anymore."); return; }
+  const product = e.productId ? catalog.find(p=>p.id===e.productId) : null;
+  if(!e.isTest && (!product || product.archived)){ alert("That product was deleted or archived, so it can't be logged again from here."); return; }
+  // Batch size: exact if the entry remembers it; older entries matched by unit count.
+  // A batch split across jobs counts all of its parts.
+  let units = e.unitsCompleted || 1;
+  if(e.batchGroupId) units = productionLog.filter(x=>x.batchGroupId===e.batchGroupId).reduce((s,x)=>s+(x.unitsCompleted||1),0);
+  let batchId = e.batchConfigId || null;
+  if(product && batchId && !(product.batchConfigs||[]).some(c=>c.id===batchId)) batchId = null;
+  if(product && !batchId && units>1){ const cfg = (product.batchConfigs||[]).find(c=>c.unitsPerBatch===units); batchId = cfg ? cfg.id : null; }
+  const batchCfg = (product && batchId) ? product.batchConfigs.find(c=>c.id===batchId) : null;
+  const newUnits = batchCfg ? batchCfg.unitsPerBatch : 1;
+
+  const fillForm = () => {
+    logFormSelection = { printerId: e.printerId, productId: e.isTest ? logFormSelection.productId : e.productId, jobId: e.jobId || null, batchId, isTest: !!e.isTest };
+    logSplitEnabled = false; logSplitRows = [];
+    logStartManualValue = null;
+    renderLog();
+    if(e.isTest){
+      const tp = document.getElementById('ps-log-testproduct'); if(tp){ tp.value = e.productId || ''; tp.dispatchEvent(new Event('change', {bubbles:true})); }
+      const tl = document.getElementById('ps-log-testlabel'); if(tl) tl.value = e.testLabel || '';
+      const tw = document.getElementById('ps-log-testweight'); if(tw) tw.value = e.weightGAtLogTime || 0;
+    }
+    const endEl = document.getElementById('ps-log-end'); if(endEl) endEl.value = '';
+  };
+  fillForm();
+
+  const warnings = [];
+  const spool = printer.spoolId ? spools.find(s=>s.id===printer.spoolId && !s.retired) : null;
+  if(spool && spool.remainingG <= LOG_WARN_FILAMENT_G) warnings.push(`${printer.name}'s spool "${spool.label}" only has ${Math.max(0,spool.remainingG)}g left — this print may not finish on it.`);
+  const busy = productionLog.find(x => x.printerId===printer.id && !x.actualEnd && !x.failed);
+  if(busy) warnings.push(`${printer.name} still shows a print in progress (started ${fmtLogTime(busy.actualStart)}).`);
+  if(!e.isTest){
+    const jobId = (document.getElementById('ps-log-job')||{}).value || null;
+    const job = jobId ? jobs.find(j=>j.id===jobId) : null;
+    const item = job ? job.items.find(it=>it.id===e.productId) : null;
+    if(job && item && item.qty>0){
+      const logged = productionLog.filter(x => x.jobId===job.id && x.productId===item.id && !x.isTest && !x.failed && x.actualEnd).reduce((s,x)=>s+(x.unitsCompleted||1),0);
+      const after = logged + newUnits;
+      if(after >= item.qty) warnings.push(`This brings ${product.name} on "${job.name}" to ${after} of ${item.qty} needed${after>item.qty ? ` — ${after-item.qty} more than the target` : ' — exactly the target'}.`);
+    }
+  }
+  if(warnings.length && !confirm(warnings.join('\n\n') + '\n\nLog this print anyway?')) return;
+
+  logFormSkipChecksOnce = true;
+  fillForm();
+  document.getElementById('ps-log-submit').click();
+}
 let logSplitEnabled = false;
 let logSplitRows = [];
 let editingJobId = null; // which active job's "units done" is showing the edit form
@@ -4971,6 +5030,14 @@ function renderLog(){
   const entries = allEntriesSorted.filter(e =>
     logHistoryMatchesFilters(e) || e.id===editingLogId || e.id===failingLogId || e.id===splittingLogId || e.id===pausingLogId || e.id===adjustingTimeLogId
   );
+  // "Print again" shows on each printer's most recent entry, once that
+  // printer has nothing still printing.
+  const printAgainEligibleIds = new Set();
+  printers.filter(pr=>!pr.retired).forEach(pr => {
+    if(productionLog.some(x => x.printerId===pr.id && !x.actualEnd && !x.failed)) return;
+    const last = productionLog.filter(x => x.printerId===pr.id).sort((a,b) => new Date(b.actualStart) - new Date(a.actualStart))[0];
+    if(last) printAgainEligibleIds.add(last.id);
+  });
   const rows = entries.map(e => {
     const printer = printers.find(p=>p.id===e.printerId);
     const product = catalog.find(p=>p.id===e.productId);
@@ -5196,6 +5263,8 @@ function renderLog(){
         </div>
         <div class="ps-row" style="gap:6px;">
           ${!e.actualEnd && !e.failed ? '<button class="ps-btn small" data-action="finish">Mark finished now</button>' : ''}
+          ${!e.actualEnd && !e.failed ? '<button class="ps-btn small" data-action="finish-print-again" title="Mark this finished and start the same print again on this printer, right now">Finish &amp; print again</button>' : ''}
+          ${printAgainEligibleIds.has(e.id) ? `<button class="ps-btn small" data-action="print-again" title="Start this same print again on ${escapeHtml(printer?printer.name:'this printer')}, right now">↻ Print again</button>` : ''}
           ${!e.actualEnd && !e.failed && !e.isTest ? '<button class="ps-btn ghost small" data-action="pause-spool">Pause — change spool</button>' : ''}
           ${!e.actualEnd && !e.failed && e.plannedMin>0 ? '<button class="ps-btn ghost small" data-action="adjust-time" title="Enter the time remaining shown on the printer — e.g. after it was paused">Set time left</button>' : ''}
           ${!e.isTest && !e.failed && (e.unitsCompleted||1)>1 ? '<button class="ps-btn ghost small" data-action="split">Some failed…</button>' : ''}
@@ -5643,6 +5712,8 @@ function renderLog(){
   let busyWarningConfirmed = false;
   let lowFilamentConfirmed = false;
   let jobTargetConfirmed = false;
+  // Print again already asked about these up front (see printAgain).
+  if(logFormSkipChecksOnce){ busyWarningConfirmed = lowFilamentConfirmed = jobTargetConfirmed = true; logFormSkipChecksOnce = false; }
   // The Actual Start field's value gets baked in the moment this tab
   // renders — if it's left open for a while before actually submitting,
   // that timestamp goes stale and silently backdates the print, which can
@@ -5948,6 +6019,7 @@ function renderLog(){
             weightGAtLogTime: weightParts[i],
             spoolIdAtLogTime: printer ? (printer.spoolId||null) : null,
             unitsCompleted: row.qty,
+            batchConfigId: batchConfigId || null,
             jobId: row.jobId,
             jobCounted: false,
             batchGroupId
@@ -5966,6 +6038,7 @@ function renderLog(){
           weightGAtLogTime: weightAtLog,
           spoolIdAtLogTime: printer ? (printer.spoolId||null) : null,
           unitsCompleted,
+          batchConfigId: batchConfigId || null,
           jobId: selectedJobId,
           jobCounted: false
         };
@@ -6223,6 +6296,15 @@ function renderLog(){
         }
       });
     }
+    const finishAgainBtn = row.querySelector('[data-action="finish-print-again"]');
+    if(finishAgainBtn){
+      finishAgainBtn.addEventListener('click', () => {
+        if(finishBtn) finishBtn.click(); // same finish path, incl. the "last one needed" heads-up
+        printAgain(id);
+      });
+    }
+    const printAgainBtn = row.querySelector('[data-action="print-again"]');
+    if(printAgainBtn) printAgainBtn.addEventListener('click', () => printAgain(id));
     const failBtn = row.querySelector('[data-action="fail"]');
     if(failBtn){
       failBtn.addEventListener('click', () => {
