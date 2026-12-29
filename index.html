@@ -2967,6 +2967,26 @@ function renderJobItemRows(job, editable){
   }).join('');
 }
 
+// Adds {id, qty} lines into an existing job, merging into lines it already
+// has. Adding to an ACTIVE job also adds the units to the Order to Fulfill
+// queue -- the same thing "Move to Active Queue" does for a queued job --
+// so the new units actually get scheduled.
+function addItemsToJob(job, items){
+  items.forEach(({id, qty}) => {
+    if(!(qty>0)) return;
+    const existing = job.items.find(it=>it.id===id);
+    if(existing) existing.qty += qty; else job.items.push({id, qty});
+    if(job.status==='active') getOrderEntry(id).qty += qty;
+  });
+  if(job.status==='active') saveOrder();
+  saveJobs();
+}
+// "Needs to be printed": which job its Add buttons put products into.
+// '' = a brand new queued job.
+let needsPrintTargetJobId = '';
+// Queued job cards: which job is picked in each card's "Merge into" box.
+let mergeTargetByJob = {};
+
 // ---- Bulk "add products to job" picker ----
 // Only one job's picker is open at a time. Selection is productId -> qty,
 // and survives re-renders (e.g. a save elsewhere) until it's added or
@@ -3135,6 +3155,19 @@ function renderJobs(){
           </select>
           <button class="ps-btn small" data-action="job-add-item" ${availableProducts.length===0?'disabled':''}>+ Add product</button>
           ${bulkAddJobId===job.id ? '' : `<button class="ps-btn small" data-action="job-bulk-open">+ Add multiple…</button>`}
+          ${(() => {
+            const others = jobs.filter(j => j.id!==job.id && j.status!=='done');
+            if(others.length===0 || job.items.length===0) return '';
+            const sel = mergeTargetByJob[job.id] || '';
+            const opt = j => `<option value="${j.id}" ${sel===j.id?'selected':''}>${escapeHtml(j.name)}</option>`;
+            const q = others.filter(j=>j.status==='queued'), a = others.filter(j=>j.status==='active');
+            return `<span style="flex:1;"></span>
+              <select class="ps-select" data-action="job-merge-select" style="max-width:220px;" title="Move every line in this job into another job, then remove this one">
+                <option value="">Merge into…</option>
+                ${q.length ? `<optgroup label="Queued">${q.map(opt).join('')}</optgroup>` : ''}${a.length ? `<optgroup label="Active">${a.map(opt).join('')}</optgroup>` : ''}
+              </select>
+              <button class="ps-btn small" data-action="job-merge" ${sel?'':'disabled'}>Merge</button>`;
+          })()}
         </div>
         ${bulkAddJobId===job.id ? renderJobBulkAddPanel(job) : ''}
       </div>
@@ -3264,9 +3297,18 @@ function renderJobs(){
         <button class="ps-btn${clearPendingArmed ? ' primary' : ''}" id="ps-needsprint-clear-pending">${clearPendingArmed ? `Confirm — clear ${needsPrint.reduce((s,r)=>s+r.producedPending,0)} printed units` : `Everything printed is in Shopify — clear the * numbers`}</button>
         ${clearPendingArmed ? `<button class="ps-btn ghost" id="ps-needsprint-clear-pending-cancel">Cancel</button>` : ''}
       </div>` : ''}
-      <div class="ps-row" style="margin-top:14px;">
-        <button class="ps-btn primary" id="ps-needsprint-create-job">+ Create job from all ${needsPrint.length} product${needsPrint.length!==1?'s':''} (${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units)</button>
-        ${(() => { const u = needsPrint.filter(r=>r.urgent); return (u.length>0 && u.length<needsPrint.length) ? `<button class="ps-btn ghost" id="ps-needsprint-create-urgent" style="margin-left:8px;">Urgent only (${u.length})</button>` : ''; })()}
+      <div class="ps-row" style="margin-top:14px;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="ps-hint">Add to:</span>
+        <select class="ps-select" id="ps-needsprint-target" style="max-width:280px;">
+          <option value="">New job</option>
+          ${(() => {
+            const q = jobs.filter(j=>j.status==='queued'), a = jobs.filter(j=>j.status==='active');
+            const opt = j => `<option value="${j.id}" ${needsPrintTargetJobId===j.id?'selected':''}>${escapeHtml(j.name)}</option>`;
+            return (q.length ? `<optgroup label="Queued">${q.map(opt).join('')}</optgroup>` : '') + (a.length ? `<optgroup label="Active">${a.map(opt).join('')}</optgroup>` : '');
+          })()}
+        </select>
+        <button class="ps-btn primary" id="ps-needsprint-create-job">+ Add all ${needsPrint.length} product${needsPrint.length!==1?'s':''} (${needsPrint.reduce((s,r)=>s+r.targetQty,0)} units)</button>
+        ${(() => { const u = needsPrint.filter(r=>r.urgent); return (u.length>0 && u.length<needsPrint.length) ? `<button class="ps-btn ghost" id="ps-needsprint-create-urgent">Urgent only (${u.length})</button>` : ''; })()}
       </div>
       `}
     </div>
@@ -3480,6 +3522,33 @@ function renderJobs(){
         saveJobs(); regenerateIfActive();
       });
     }
+    const mergeSel = card.querySelector('[data-action="job-merge-select"]');
+    const mergeBtn = card.querySelector('[data-action="job-merge"]');
+    if(mergeSel && mergeBtn){
+      mergeSel.addEventListener('change', () => {
+        mergeTargetByJob[job.id] = mergeSel.value;
+        mergeBtn.disabled = !mergeSel.value;
+        mergeBtn.textContent = 'Merge';
+        mergeBtn.classList.remove('primary');
+        delete mergeBtn.dataset.armed;
+      });
+      mergeBtn.addEventListener('click', () => {
+        const target = jobs.find(j => j.id===mergeSel.value && j.status!=='done');
+        if(!target) return;
+        if(!mergeBtn.dataset.armed){
+          // One confirm step: this removes the job it's merged from.
+          mergeBtn.dataset.armed = '1';
+          mergeBtn.classList.add('primary');
+          mergeBtn.textContent = `Confirm — move ${job.items.reduce((s,it)=>s+it.qty,0)} units into "${target.name}"`;
+          return;
+        }
+        addItemsToJob(target, job.items.map(it => ({id: it.id, qty: it.qty})));
+        jobs = jobs.filter(j => j.id!==job.id);
+        delete mergeTargetByJob[job.id];
+        if(needsPrintTargetJobId===job.id) needsPrintTargetJobId = '';
+        saveJobs(); regenerateIfActive();
+      });
+    }
     const duplicateBtn = card.querySelector('[data-action="job-duplicate"]');
     if(duplicateBtn){
       duplicateBtn.addEventListener('click', () => {
@@ -3638,8 +3707,16 @@ function renderJobs(){
     });
   }
 
+  const needsPrintTargetSel = document.getElementById('ps-needsprint-target');
+  if(needsPrintTargetSel) needsPrintTargetSel.addEventListener('change', () => { needsPrintTargetJobId = needsPrintTargetSel.value; });
   function createNeedsPrintJob(rows, label){
     if(rows.length===0) return;
+    const target = needsPrintTargetJobId ? jobs.find(j => j.id===needsPrintTargetJobId && j.status!=='done') : null;
+    if(target){
+      addItemsToJob(target, rows.map(row => ({id: row.p.id, qty: row.targetQty})));
+      regenerateIfActive();
+      return;
+    }
     jobs.push({
       id: uid('job'),
       name: label + ' – ' + new Date().toLocaleDateString(),
