@@ -3287,7 +3287,7 @@ function renderJobs(){
     `;
   }).join('');
 
-  root.innerHTML = `
+  root.innerHTML = renderShopifySyncBar('jobs') + `
     <div class="ps-panel">
       <div class="ps-panel-title" data-action="needsprint-toggle" style="cursor:pointer;${needsPrintOpen?'':'margin-bottom:0;'}">
         <span class="dot"></span>Needs to be printed
@@ -3742,6 +3742,7 @@ function renderJobs(){
     });
     saveJobs(); renderJobs();
   }
+  wireShopifySyncBar('jobs');
   const needsPrintToggle = root.querySelector('[data-action="needsprint-toggle"]');
   if(needsPrintToggle){
     needsPrintToggle.addEventListener('click', () => {
@@ -8603,6 +8604,42 @@ function renderShipping(){
 // Small "last synced ... ago, N unmatched SKUs" hint shown next to the
 // Sync button, so the sync status is visible without opening every
 // product's editor or the Supabase table directly.
+// Slim "Sync Shopify now" bar shown at the very top of the Inventory and
+// Jobs tabs, so syncing is always one click away on the screens that use
+// Shopify numbers. `where` keeps element ids unique per tab.
+function renderShopifySyncBar(where){
+  if(!sb) return '';
+  return `
+    <div class="ps-panel" style="padding:12px 20px;">
+      <div class="ps-row" style="gap:12px;align-items:center;flex-wrap:wrap;">
+        <button class="ps-btn primary" id="ps-${where}-sync-btn">Sync Shopify now</button>
+        <span class="ps-hint" id="ps-${where}-sync-status">${shopifySyncStatusHint()}</span>
+      </div>
+    </div>`;
+}
+function wireShopifySyncBar(where){
+  const btn = document.getElementById(`ps-${where}-sync-btn`);
+  if(!btn) return;
+  btn.addEventListener('click', async () => {
+    const statusEl = document.getElementById(`ps-${where}-sync-status`);
+    btn.disabled = true;
+    btn.textContent = 'Syncing…';
+    if(statusEl) statusEl.textContent = '';
+    try {
+      const { data, error } = await sb.functions.invoke('shopify-sync', { body: {} });
+      if(error) throw error;
+      if(data && data.ok === false) throw new Error(data.error || 'Sync failed');
+      await loadShopifySync();
+      renderCatalog(); // refreshes Catalog, and re-renders the Inventory and Jobs tabs too
+    } catch(err){
+      alert('Shopify sync failed: ' + (err.message || err));
+      btn.disabled = false;
+      btn.textContent = 'Sync Shopify now';
+      if(statusEl) statusEl.textContent = shopifySyncStatusHint();
+    }
+  });
+}
+
 function shopifySyncStatusHint(){
   const rows = Object.values(shopifySync);
   if(rows.length===0) return 'Never synced yet.';
@@ -9368,14 +9405,10 @@ function renderInventory(){
     `;
   }).join('');
 
-  root.innerHTML = renderMissingStartDatePanel() + `
+  root.innerHTML = renderShopifySyncBar('inventory') + renderMissingStartDatePanel() + `
     <div class="ps-panel">
       <div class="ps-panel-title"><span class="dot"></span>Inventory Report</div>
       <div class="ps-hint" style="margin-bottom:10px;">Every catalog product's Shopify SKU mapping, price, live stock/velocity/runway, and profit value in one sortable, filterable list. Click a column header to sort by it. Profit/hr and Priority need Shopify's own per-item cost synced (Phase 6) plus a Sales Price set — products missing either show "—"; hover it to see why.</div>
-      <div class="ps-row" style="gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
-        <button class="ps-btn" id="ps-inventory-report-sync-btn">Sync Shopify now</button>
-        <span class="ps-hint" id="ps-inventory-report-sync-status">${shopifySyncStatusHint()}</span>
-      </div>
       <div class="ps-panel" style="margin-bottom:14px;background:var(--panel-alt, var(--panel));">
         <div class="ps-row" style="gap:10px;flex-wrap:wrap;align-items:center;">
           <span class="ps-hint">"+ Job" buttons below add to:</span>
@@ -9476,24 +9509,7 @@ function renderInventory(){
       renderInventory();
     });
   });
-  const syncBtn = document.getElementById('ps-inventory-report-sync-btn');
-  syncBtn.addEventListener('click', async () => {
-    const statusEl = document.getElementById('ps-inventory-report-sync-status');
-    syncBtn.disabled = true;
-    syncBtn.textContent = 'Syncing…';
-    if(statusEl) statusEl.textContent = '';
-    try {
-      const { data, error } = await sb.functions.invoke('shopify-sync', { body: {} });
-      if(error) throw error;
-      if(data && data.ok === false) throw new Error(data.error || 'Sync failed');
-      await loadShopifySync();
-      renderCatalog(); // also refreshes the Catalog tab's own Stock/Velocity/Runway columns, and re-invokes renderInventory()
-    } catch(err){
-      alert('Shopify sync failed: ' + (err.message || err));
-      syncBtn.disabled = false;
-      syncBtn.textContent = 'Sync Shopify now';
-    }
-  });
+  wireShopifySyncBar('inventory');
   root.querySelectorAll('[data-action="inventory-report-edit"]').forEach(btn => {
     btn.addEventListener('click', () => {
       editingProductId = btn.getAttribute('data-id');
