@@ -2761,6 +2761,48 @@ function fmtHours(h){
 // actually picked when logging. entry.jobCounted tracks whether this
 // specific entry's credit is currently applied, so it can't be double-
 // counted across the several places a print can transition to "done".
+// Units of one product logged against a job (finished, non-test, non-failed).
+function jobItemLogged(job, itemId){
+  return productionLog
+    .filter(e => e.jobId===job.id && e.productId===itemId && !e.isTest && !e.failed && e.actualEnd)
+    .reduce((s,e) => s + (e.unitsCompleted||1), 0);
+}
+// Changes an active/queued job line's target. For an active job, the
+// "still to print" part of the change is applied to the order queue too
+// (activating a job added its lines there). newQty 0 removes the line,
+// and any prints already logged for it stop counting toward the job
+// (they stay in the Log history).
+function setJobItemTarget(job, itemId, newQty){
+  const item = job.items.find(it=>it.id===itemId);
+  if(!item) return;
+  newQty = Math.max(0, newQty|0);
+  if(job.status==='active'){
+    const logged = jobItemLogged(job, itemId);
+    const before = Math.max(0, item.qty - logged);
+    const after = Math.max(0, newQty - logged);
+    if(after !== before){
+      const entry = getOrderEntry(itemId);
+      entry.qty = Math.max(0, entry.qty + after - before);
+      saveOrder();
+    }
+  }
+  if(newQty === 0){
+    const { creditByEntryId, entries } = computeJobCreditPlan(job);
+    let lost = 0;
+    entries.filter(e => e.productId===itemId).forEach(e => { lost += creditByEntryId[e.id]||0; e.jobCreditGiven = 0; });
+    job.items = job.items.filter(it=>it.id!==itemId);
+    if(lost>0){ job.manualDone = Math.max(0, (job.manualDone||0) - lost); saveLog(); }
+  } else {
+    item.qty = newQty;
+  }
+  saveJobs();
+}
+function confirmRemoveJobItem(job, itemId){
+  const p = catalog.find(x=>x.id===itemId);
+  const logged = jobItemLogged(job, itemId);
+  return confirm(`Remove ${p ? p.name : 'this product'} from "${job.name}"?` +
+    (logged>0 ? `\n\nThe ${logged} already logged stay in your Log history and stock, but stop counting toward this job.` : ''));
+}
 function applyJobCredit(entry, delta){
   if(!entry.jobId) return;
   const job = jobs.find(j=>j.id===entry.jobId);
@@ -2805,7 +2847,7 @@ function computeJobCreditPlan(job){
   entries.forEach(e => {
     const item = job.items.find(it=>it.id===e.productId);
     const units = e.unitsCompleted||1;
-    let credit = units;
+    let credit = 0; // a product no longer on the job doesn't count toward it
     if(item){
       const already = loggedSoFarByItem[item.id]||0;
       credit = Math.max(0, Math.min(units, item.qty - already));
@@ -2967,9 +3009,9 @@ function renderJobItemRows(job, editable){
         .reduce((s,e) => s + (e.unitsCompleted||1), 0);
       const itemKey = `${job.id}|${item.id}`;
       const qtyDisplay = (job.status === 'active' && editingJobItemTarget === itemKey)
-        ? `<input class="ps-input ps-narrow" type="number" min="0" style="width:60px;display:inline-block;" data-action="job-item-target-qty" data-jobid="${job.id}" data-itemid="${item.id}" value="${item.qty}" autofocus />× <button class="ps-btn ghost small" data-action="save-job-item-target" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 8px;">✓</button> <button class="ps-btn ghost small" data-action="cancel-job-item-target" style="padding:1px 8px;">✕</button>`
+        ? `<input class="ps-input ps-narrow" type="number" min="0" style="width:60px;display:inline-block;" data-action="job-item-target-qty" data-jobid="${job.id}" data-itemid="${item.id}" value="${item.qty}" autofocus />× <button class="ps-btn ghost small" data-action="save-job-item-target" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 8px;" title="Save">✓</button> <button class="ps-btn ghost small" data-action="cancel-job-item-target" style="padding:1px 8px;" title="Cancel">Cancel</button> <button class="ps-btn ghost small" data-action="remove-active-job-item" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 8px;color:var(--danger);" title="Remove this product from the job">Remove</button>`
         : (job.status === 'active'
-          ? `${item.qty}× <button class="ps-btn ghost small" data-action="edit-job-item-target" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 6px;font-size:10px;" title="Edit target quantity">✎</button>`
+          ? `${item.qty}× <button class="ps-btn ghost small" data-action="edit-job-item-target" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 6px;font-size:10px;" title="Edit target quantity">✎</button><button class="ps-btn ghost small" data-action="remove-active-job-item" data-jobid="${job.id}" data-itemid="${item.id}" style="padding:1px 6px;font-size:10px;" title="Remove this product from the job">✕</button>`
           : `${item.qty}×`);
       const hitTarget = item.qty > 0 && loggedForItem >= item.qty;
       const row = `<div class="ps-draggable-row" draggable="true" data-itemid="${item.id}" style="display:flex;align-items:baseline;gap:6px;"><span class="ps-drag-handle" style="cursor:grab;" title="Drag to reorder">⠿</span><span>${qtyDisplay} <b>${escapeHtml(p.name)}</b> <span class="ps-hint">— ${loggedForItem} of ${item.qty} logged${(() => { const i = jobItemStockInfo(item.id, Math.max(0, item.qty - loggedForItem)); return i ? ` · <span title="Current Shopify stock${i.pending>0?` (+${i.pending} printed, not yet in Shopify)`:''} and runway at ${i.velocity.toFixed(2)}/day">${i.stock}${i.pending>0?`+${i.pending}`:''} in stock, ${fmtRunwayDays(i.runway)}</span>` : ''; })()}</span>${hitTarget ? `<span style="color:var(--ok);margin-left:6px;" title="Target reached">✓</span>` : ''}</span></div>`;
@@ -3673,14 +3715,19 @@ function renderJobs(){
         const targetJob = jobs.find(j=>j.id===jobId);
         const newQty = Math.max(0, parseInt(input.value)||0);
         if(targetJob){
-          if(newQty === 0){
-            targetJob.items = targetJob.items.filter(it=>it.id!==itemId);
-          } else {
-            const item = targetJob.items.find(it=>it.id===itemId);
-            if(item) item.qty = newQty;
-          }
-          saveJobs();
+          if(newQty === 0 && !confirmRemoveJobItem(targetJob, itemId)) return;
+          setJobItemTarget(targetJob, itemId, newQty);
         }
+        editingJobItemTarget = null;
+        renderJobs();
+      });
+    });
+    card.querySelectorAll('[data-action="remove-active-job-item"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetJob = jobs.find(j=>j.id===btn.getAttribute('data-jobid'));
+        const itemId = btn.getAttribute('data-itemid');
+        if(!targetJob || !confirmRemoveJobItem(targetJob, itemId)) return;
+        setJobItemTarget(targetJob, itemId, 0);
         editingJobItemTarget = null;
         renderJobs();
       });
