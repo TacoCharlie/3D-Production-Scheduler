@@ -745,6 +745,28 @@ let settings = null;
 let printers = null;
 let spools = null;
 let stock = null; // unopened inventory: [{id, label, material, manufacturer, colorHex, weightPerSpoolG, qty, qtyOnOrder, orderedAt}]
+// Most recent details on record for a filament label (case-insensitive),
+// from spools (oldest first) then Stock rows, newer non-empty values
+// winning -- used to autofill a new Stock row when an existing label is
+// picked. `excludeStockId` skips the row being edited.
+function previousFilamentPurchase(label, excludeStockId){
+  const key = (label||'').trim().toLowerCase();
+  if(!key || key==='new material') return null;
+  const out = {};
+  let found = false;
+  const take = (src) => {
+    found = true;
+    out.label = src.label.trim();
+    ['manufacturer','material','colorHex','costPerSpool'].forEach(f => { if(src[f]!=null && src[f]!=='' && !(f==='costPerSpool' && !(src[f]>0))) out[f] = src[f]; });
+    const g = src.weightPerSpoolG || src.totalG;
+    if(g>0) out.weightPerSpoolG = g;
+  };
+  [...(spools||[])].filter(sp => (sp.label||'').trim().toLowerCase()===key)
+    .sort((a,b) => new Date(a.loadedAt||0) - new Date(b.loadedAt||0)).forEach(take);
+  (stock||[]).filter(st => st.id!==excludeStockId && (st.label||'').trim().toLowerCase()===key)
+    .sort((a,b) => new Date(a.lastOrderedAt||a.orderedAt||0) - new Date(b.lastOrderedAt||b.orderedAt||0)).forEach(take);
+  return found ? out : null;
+}
 let filamentOrderHistory = null; // completed order cycles: [{manufacturer, material, orderedAt, receivedAt, qty, leadTimeDays}] — used to compute average lead time per manufacturer+material
 let stockChangeLog = null; // audit trail for every change to a stock row's "In Stock" qty: [{id, stockId, label, delta, reason, at, resultingQty}] — so a shelf-count mismatch is traceable instead of a mystery
 let spoolChangeLog = null; // audit trail for every change to a spool's remaining grams — same idea, so an unexplained gram gap is traceable instead of a mystery
@@ -6786,7 +6808,7 @@ function renderFilament(){
   const distinctLabels = [...new Set([
     ...stock.map(s=>s.label),
     ...spools.map(s=>s.label),
-  ].filter(Boolean))];
+  ].filter(l => l && l.trim() && l.trim()!=='New material'))].sort((a,b)=>a.localeCompare(b));
   const distinctManufacturers = [...new Set([
     ...stock.map(s=>s.manufacturer),
     ...filamentOrderHistory.map(o=>o.manufacturer),
@@ -6810,7 +6832,7 @@ function renderFilament(){
           <div class="ps-row" style="gap:10px;align-items:flex-end;flex-wrap:wrap;padding:10px 0;">
             <div class="ps-field" style="margin-bottom:0;flex:1;min-width:180px;">
               <span class="ps-field-label">Label</span>
-              <input class="ps-input ps-name" data-field="label" list="ps-stock-label-list" value="${escapeHtml(st.label)}" placeholder="e.g. PCTG Pro — Natural" />
+              <input class="ps-input ps-name" data-field="label" list="ps-stock-label-list" value="${escapeHtml(st.label)}" placeholder="Pick a previous purchase or type a new name" autocomplete="off" />
             </div>
             <div class="ps-field" style="margin-bottom:0;min-width:140px;">
               <span class="ps-field-label">Manufacturer</span>
@@ -6849,6 +6871,7 @@ function renderFilament(){
               <button class="ps-btn primary small" data-action="save-stock">Save</button>
               <button class="ps-btn ghost small" data-action="cancel-stock-edit">Cancel</button>
             </div>
+            <div class="ps-hint" data-role="stock-autofill-hint" style="flex-basis:100%;color:var(--accent);"></div>
           </div>
         </td>
       </tr>`;
@@ -7247,6 +7270,23 @@ function renderFilament(){
         renderFilament();
       });
     }
+    const labelInput = tr.querySelector('[data-field="label"]');
+    if(labelInput){
+      const tryAutofill = () => {
+        const prev = previousFilamentPurchase(labelInput.value, id);
+        const hint = tr.querySelector('[data-role="stock-autofill-hint"]');
+        if(!prev){ if(hint) hint.textContent = ''; return; }
+        const set = (field, val) => { const el = tr.querySelector(`[data-field="${field}"]`); if(el && val!=null && val!=='') el.value = val; };
+        set('manufacturer', prev.manufacturer);
+        set('material', prev.material);
+        set('colorHex', prev.colorHex);
+        set('weightPerSpoolG', prev.weightPerSpoolG);
+        set('costPerSpool', prev.costPerSpool);
+        if(hint) hint.textContent = `Filled in from your last ${prev.label} — check the cost, then set In Stock / On Order.`;
+      };
+      labelInput.addEventListener('input', tryAutofill);
+      labelInput.addEventListener('change', tryAutofill);
+    }
     const saveBtn = tr.querySelector('[data-action="save-stock"]');
     if(saveBtn){
       saveBtn.addEventListener('click', () => {
@@ -7264,6 +7304,7 @@ function renderFilament(){
             st[field] = input.value;
           }
         });
+        st.label = (st.label||'').trim() || 'New material';
         if(prevOnOrder<=0 && st.qtyOnOrder>0){ st.orderedAt = new Date().toISOString(); st.lastOrderedAt = st.orderedAt; }
         if(st.qtyOnOrder<=0) st.orderedAt = null;
         if(st.qty !== prevQty) logStockChange(st, st.qty - prevQty, 'Manual correction');
@@ -7275,6 +7316,8 @@ function renderFilament(){
     const cancelEditBtn = tr.querySelector('[data-action="cancel-stock-edit"]');
     if(cancelEditBtn){
       cancelEditBtn.addEventListener('click', () => {
+        const st = stock.find(x=>x.id===id);
+        if(st && !(st.label||'').trim()){ st.label = 'New material'; saveStock(); }
         editingStockId = null;
         renderFilament();
       });
@@ -7363,10 +7406,12 @@ function renderFilament(){
     });
   });
   document.getElementById('ps-add-stock').addEventListener('click', () => {
-    const newStock = {id: uid('stock'), label:'New material', manufacturer:'', material:'PCTG', colorHex:'#cccccc', weightPerSpoolG:1000, costPerSpool:0, qty:0, qtyOnOrder:0, orderedAt:null};
+    const newStock = {id: uid('stock'), label:'', manufacturer:'', material:'PCTG', colorHex:'#cccccc', weightPerSpoolG:1000, costPerSpool:0, qty:0, qtyOnOrder:0, orderedAt:null};
     stock.push(newStock);
     editingStockId = newStock.id;
     saveStock(); renderFilament(); if(document.getElementById('ps-tab-printers')) renderPrinters();
+    const labelInput = document.querySelector(`#ps-tab-filament tr[data-id="${newStock.id}"] [data-field="label"]`);
+    if(labelInput) labelInput.focus();
   });
 
   // ---- Active/retired spool handlers ----
